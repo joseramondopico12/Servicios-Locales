@@ -1,0 +1,168 @@
+# =============================================================================
+# ECOSISTEMA JRDB — FASE 2 (ENTORNO DE PRUEBAS / SERVICIOS-TEST)
+# STACK: WAZUH SIEM/XDR (Single-Node Optimizado) + N8N AUTOMATION MOTOR (SOAR)
+# =============================================================================
+
+services:
+  # ---------------------------------------------------------------------------
+  # 1. WAZUH INDEXER (Motor de Búsqueda OpenSearch / Almacén de Telemetría)
+  # ---------------------------------------------------------------------------
+  wazuh.indexer:
+    image: wazuh/wazuh-indexer:4.9.0
+    container_name: wazuh.indexer
+    hostname: wazuh.indexer
+    restart: unless-stopped
+    ports:
+      - "9200:9200"
+    environment:
+      - network.host=0.0.0.0
+      - node.name=wazuh.indexer
+      - discovery.type=single-node
+      - OPENSEARCH_JAVA_OPTS=${INDEXER_JAVA_OPTS:--Xms1g -Xmx1g}
+      - DISABLE_INSTALL_DEMO_CONFIG=true
+    volumes:
+      - wazuh_indexer_data:/var/lib/wazuh-indexer
+      - ./config/wazuh_indexer/wazuh.indexer.yml:/usr/share/wazuh-indexer/opensearch.yml:ro
+      - ./config/wazuh_indexer_ssl_certs:/usr/share/wazuh-indexer/config/certs:ro
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    mem_limit: 2048m
+    cpus: 1.5
+    networks:
+      - wazuh_test_net
+
+  # ---------------------------------------------------------------------------
+  # 2. WAZUH MANAGER / SERVER (Motor de Reglas, Análisis, Decoders & Syslog)
+  # ---------------------------------------------------------------------------
+  wazuh.manager:
+    image: wazuh/wazuh-manager:4.9.0
+    container_name: wazuh.manager
+    hostname: wazuh.manager
+    restart: unless-stopped
+    depends_on:
+      - wazuh.indexer
+    ports:
+      - "${WAZUH_AGENT_PORT:-1514}:1514"
+      - "${WAZUH_ENROLL_PORT:-1515}:1515"
+      - "${SYSLOG_TEST_PORT:-15140}:514/udp"
+      - "${SYSLOG_TEST_PORT:-15140}:514/tcp"
+      - "${WAZUH_API_PORT:-55000}:55000"
+    environment:
+      - INDEXER_URL=https://wazuh.indexer:9200
+      - INDEXER_USERNAME=admin
+      - INDEXER_PASSWORD=${WAZUH_INDEXER_PASSWORD:-admin}
+      - FILEBEAT_SSL_VERIFICATION_MODE=none
+      - SSL_CERTIFICATE_AUTHORITIES=/etc/ssl/root-ca.pem
+      - SSL_CERTIFICATE=/etc/ssl/filebeat.pem
+      - SSL_KEY=/etc/ssl/filebeat.key
+      - API_USERNAME=${WAZUH_API_USER:-wazuh-wui}
+      - API_PASSWORD=${WAZUH_API_PASSWORD:-wazuh-wui}
+    volumes:
+      - wazuh_api_configuration:/var/ossec/api/configuration
+      - wazuh_etc:/var/ossec/etc
+      - wazuh_logs:/var/ossec/logs
+      - wazuh_queue:/var/ossec/queue
+      - wazuh_var_multigroups:/var/ossec/var/multigroups
+      - wazuh_integrations:/var/ossec/integrations
+      - ./config/wazuh_indexer_ssl_certs/root-ca.pem:/etc/ssl/root-ca.pem:ro
+      - ./config/wazuh_indexer_ssl_certs/admin.pem:/etc/ssl/filebeat.pem:ro
+      - ./config/wazuh_indexer_ssl_certs/admin-key.pem:/etc/ssl/filebeat.key:ro
+    mem_limit: 2048m
+    cpus: 1.5
+    networks:
+      - wazuh_test_net
+
+  # ---------------------------------------------------------------------------
+  # 3. WAZUH DASHBOARD (Consola Web SIEM / Visualización & MITRE ATT&CK)
+  # ---------------------------------------------------------------------------
+  wazuh.dashboard:
+    image: wazuh/wazuh-dashboard:4.9.0
+    container_name: wazuh.dashboard
+    hostname: wazuh.dashboard
+    restart: unless-stopped
+    depends_on:
+      - wazuh.indexer
+      - wazuh.manager
+    ports:
+      - "${WAZUH_DASHBOARD_PORT:-8443}:5601"
+    environment:
+      - INDEXER_URL=https://wazuh.indexer:9200
+      - INDEXER_USERNAME=admin
+      - INDEXER_PASSWORD=${WAZUH_INDEXER_PASSWORD:-admin}
+      - WAZUH_API_URL=https://wazuh.manager
+      - OPENSEARCH_URLS=https://wazuh.indexer:9200
+      - DASHBOARD_USERNAME=kibanaserver
+      - DASHBOARD_PASSWORD=kibanaserver
+      - API_USERNAME=${WAZUH_API_USER:-wazuh-wui}
+      - API_PASSWORD=${WAZUH_API_PASSWORD:-wazuh-wui}
+    volumes:
+      - ./config/wazuh_dashboard/opensearch_dashboards.yml:/usr/share/wazuh-dashboard/config/opensearch_dashboards.yml:ro
+      - ./config/wazuh_indexer_ssl_certs:/usr/share/wazuh-dashboard/certs:ro
+    mem_limit: 1024m
+    cpus: 1.0
+    networks:
+      - wazuh_test_net
+
+  # ---------------------------------------------------------------------------
+  # 4. N8N WORKFLOW AUTOMATION MOTOR (SOAR + IA + WhatsApp/Telegram Bot)
+  # ---------------------------------------------------------------------------
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: wazuh_n8n
+    restart: unless-stopped
+    ports:
+      - "${N8N_PORT:-5678}:5678"
+    environment:
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=https
+      - WEBHOOK_URL=https://lace-painting-combinations-paint.trycloudflare.com/
+      - N8N_SECURE_COOKIE=false
+      - GENERIC_TIMEZONE=${TZ:-Europe/Madrid}
+      - TZ=${TZ:-Europe/Madrid}
+      - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
+    volumes:
+      - n8n_data:/home/node/.n8n
+    mem_limit: 768m
+    cpus: 1.0
+    networks:
+      - wazuh_test_net
+
+  # ---------------------------------------------------------------------------
+  # 5. CLOUDFLARE TUNNEL (Enlace HTTPS Gratuito y Seguro para Telegram)
+  # ---------------------------------------------------------------------------
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: wazuh_cloudflared
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --url http://wazuh_n8n:5678
+    depends_on:
+      - n8n
+    networks:
+      - wazuh_test_net
+
+volumes:
+  wazuh_indexer_data:
+    driver: local
+  wazuh_api_configuration:
+    driver: local
+  wazuh_etc:
+    driver: local
+  wazuh_logs:
+    driver: local
+  wazuh_queue:
+    driver: local
+  wazuh_var_multigroups:
+    driver: local
+  wazuh_integrations:
+    driver: local
+  n8n_data:
+    driver: local
+
+networks:
+  wazuh_test_net:
+    driver: bridge

@@ -1,0 +1,17 @@
+{
+  "name": "domo-hub",
+  "version": "1.0.0",
+  "description": "DomoHub - Centro de Control y Telemetría Domótica para Dispositivos Tapo (L530, P100 y más)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.19.2",
+    "tp-link-tapo-connect": "^2.0.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

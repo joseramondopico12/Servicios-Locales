@@ -1,0 +1,17 @@
+{
+  "name": "jrdb-central-dashboard",
+  "version": "1.0.0",
+  "description": "Central Operations Hub, Host & Docker Monitor, and App Launcher",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.19.2",
+    "mongodb": "^6.3.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

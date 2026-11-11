@@ -1,0 +1,289 @@
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  # -------------------------------------------------------------------------
+  # JRDB CENTRAL OPERATIONS DASHBOARD & MONITOR (PUERTO 80 PRINCIPAL)
+  # -------------------------------------------------------------------------
+  dashboard:
+    build:
+      context: ./dashboard
+      dockerfile: Dockerfile
+    image: jrdb_dashboard:latest
+    container_name: dashboard
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    cpus: 1.0
+    ports:
+      - "80:80"
+    environment:
+      - PORT=80
+      - NODE_OPTIONS=--max-old-space-size=384
+      - HOST_PROC=/host/proc
+      - HOST_SYS=/host/sys
+      - MONGO_URL=mongodb://DB:27017/jrdb_dashboard
+      - AUTH_SECRET=${AUTH_SECRET:-jrdb_hub_sec_key_2026_98df71}
+      - ROUTER_IP=${ROUTER_IP:-192.168.1.1}
+      - ROUTER_LABEL=${ROUTER_LABEL:-Router Gateway}
+      - REMOTE_HOST_URL=${REMOTE_HOST_URL:-}
+      - TZ=${TZ:-Europe/Madrid}
+    depends_on:
+      db:
+        condition: service_started
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./dashboard/data:/app/data
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /etc/localtime:/etc/localtime:ro
+    logging: *default-logging
+    networks:
+      servicios_net:
+        aliases:
+          - dashboard
+          - jrdb_central_dashboard
+
+  # -------------------------------------------------------------------------
+  # OMNIVISION SYSLOG ENGINE (Puertos Syslog UDP/TCP 514)
+  # -------------------------------------------------------------------------
+  syslog-engine:
+    image: balabit/syslog-ng:latest
+    container_name: Syslog
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 384m
+    cpus: 1.0
+    ports:
+      - "514:514/udp"
+      - "514:514/tcp"
+    volumes:
+      - ./omnivision/syslog-ng.conf:/etc/syslog-ng/syslog-ng.conf:ro
+      - omnivision_logs:/var/log/syslog
+      - /etc/localtime:/etc/localtime:ro
+    logging: *default-logging
+    networks:
+      servicios_net:
+        aliases:
+          - Syslog
+          - syslog-engine
+          - omnivision_syslog_engine
+
+  # -------------------------------------------------------------------------
+  # OMNIVISION UI & SYS LOG CENTER (Puerto 8080)
+  # -------------------------------------------------------------------------
+  omnivision-ui:
+    build:
+      context: ./omnivision
+      dockerfile: Dockerfile
+    image: jrdb_omnivision_ui:latest
+    container_name: Omnivision
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    cpus: 1.0
+    ports:
+      - "8080:80"
+    environment:
+      - PORT=80
+      - NODE_OPTIONS=--max-old-space-size=384
+      - LOG_FILE=/var/log/syslog/router.log
+      - MONGO_URL=mongodb://DB:27017/omnivision
+      - SURICATA_CONTAINER_NAME=Suricata_IDS
+      - ADMIN_PASSWORD=${OMNIVISION_ADMIN_PASSWORD:-AdminPass2026!}
+      - TZ=${TZ:-Europe/Madrid}
+    volumes:
+      - omnivision_logs:/var/log/syslog
+      - omnivision_suricata_logs:/var/log/suricata:ro
+      - ./omnivision/suricata/rules:/var/lib/suricata/rules:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /etc/localtime:/etc/localtime:ro
+    depends_on:
+      syslog-engine:
+        condition: service_started
+      db:
+        condition: service_healthy
+    logging: *default-logging
+    networks:
+      servicios_net:
+        aliases:
+          - Omnivision
+          - omnivision-ui
+          - omnivision_syslog_ui
+
+  # -------------------------------------------------------------------------
+  # SURICATA IDS ENGINE - SONDA DE DETECCIÓN DE INTRUSIONES (FASE 2)
+  # -------------------------------------------------------------------------
+  suricata-ids:
+    image: jasonish/suricata:latest
+    container_name: Suricata_IDS
+    restart: unless-stopped
+    mem_limit: 1024m
+    cpus: 2.0
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+      - SYS_NICE
+    ports:
+      - "37008:37008/udp" # Ingesta TZSP streaming desde MikroTik
+    volumes:
+      - ./omnivision/suricata/suricata.yaml:/etc/suricata/suricata.yaml
+      - ./omnivision/suricata/rules:/var/lib/suricata/rules
+      - omnivision_suricata_logs:/var/log/suricata
+      - /etc/localtime:/etc/localtime:ro
+    environment:
+      - SURICATA_OPTIONS=-c /etc/suricata/suricata.yaml -i eth0
+    depends_on:
+      syslog-engine:
+        condition: service_started
+    logging: *default-logging
+    networks:
+      servicios_net:
+        aliases:
+          - Suricata_IDS
+          - suricata-ids
+          - omnivision_suricata_ids
+
+  # -------------------------------------------------------------------------
+  # HISTORICAL DB (MongoDB)
+  # -------------------------------------------------------------------------
+  db:
+    image: mongo:6.0
+    container_name: DB
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 768m
+    cpus: 1.5
+    volumes:
+      - omnivision_mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    logging: *default-logging
+    networks:
+      servicios_net:
+        aliases:
+          - DB
+          - db
+          - omnivision_db
+
+  # -------------------------------------------------------------------------
+  # STREMIO STREAMING SERVER (Puerto 11470)
+  # -------------------------------------------------------------------------
+  stremio-server:
+    image: stremio/server:latest
+    container_name: Stremio
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1024m
+    cpus: 2.0
+    ports:
+      - "11470:11470"
+    volumes:
+      - ./stremio-cache:/root/.stremio-server
+    environment:
+      - HOSTNAME=0.0.0.0
+      - SERVER_PORT=11470
+      - NO_CORS=1
+      - CORS_ORIGINS=*
+    logging: *default-logging
+    networks:
+      servicios_net:
+        aliases:
+          - Stremio
+          - stremio-server
+          - stremio_streaming_server
+
+  # -------------------------------------------------------------------------
+  # DOMOHUB - DOMÓTICA & CONTROL LOCAL TAPO (Puerto 8085)
+  # -------------------------------------------------------------------------
+  domo-hub:
+    build:
+      context: ./domohub
+      dockerfile: Dockerfile
+    image: jrdb_domohub_ui:latest
+    container_name: DomoHub
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 384m
+    cpus: 0.5
+    ports:
+      - "8085:80"
+    environment:
+      - PORT=80
+      - NODE_OPTIONS=--max-old-space-size=256
+      - TZ=Europe/Madrid
+      - TAPO_EMAIL=${TAPO_EMAIL:-}
+      - TAPO_PASSWORD=${TAPO_PASSWORD:-}
+    volumes:
+      - ./domohub/data:/app/data
+      - ./domohub/public:/app/public
+      - ./domohub/server.js:/app/server.js
+      - ./domohub/tapo-client.js:/app/tapo-client.js
+      - /etc/localtime:/etc/localtime:ro
+    logging: *default-logging
+    networks:
+      servicios_net:
+        aliases:
+          - DomoHub
+          - domo-hub
+          - domo_hub
+
+  # -------------------------------------------------------------------------
+  # JRDB CVE RADAR & IOS SHORTCUTS INTELLIGENCE (Puerto 8086)
+  # -------------------------------------------------------------------------
+  cve-radar:
+    build:
+      context: ./cveradar
+      dockerfile: Dockerfile
+    image: jrdb_cve_radar:latest
+    container_name: CVE_Radar
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 768m
+    cpus: 1.0
+    ports:
+      - "8086:80"
+    environment:
+      - PORT=80
+      - NODE_OPTIONS=--max-old-space-size=512
+      - MONGO_URL=mongodb://DB:27017/cve_radar
+      - USER_NAME=${USER_NAME:-Administrador}
+      - TZ=${TZ:-Europe/Madrid}
+    volumes:
+      - ./cveradar/data:/app/data
+      - /etc/localtime:/etc/localtime:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    logging: *default-logging
+    networks:
+      servicios_net:
+        aliases:
+          - CVE_Radar
+          - cve-radar
+
+volumes:
+  omnivision_logs:
+    driver: local
+  omnivision_mongo_data:
+    driver: local
+  omnivision_suricata_logs:
+    driver: local
+
+networks:
+  servicios_net:
+    driver: bridge

@@ -1,0 +1,18 @@
+[
+  {
+    "id": "l530-1",
+    "name": "Bombilla Inteligente Salón",
+    "type": "L530",
+    "room": "Salón",
+    "ip": "192.168.1.101",
+    "powerEstimateW": 9
+  },
+  {
+    "id": "p100-1",
+    "name": "Enchufe Inteligente TV",
+    "type": "P100",
+    "room": "Salón",
+    "ip": "192.168.1.102",
+    "powerEstimateW": 50
+  }
+]

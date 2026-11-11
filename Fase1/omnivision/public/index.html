@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MikroVision Syslog Hub — RouterOS Live Log Center</title>
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  
+  <!-- Leaflet CSS & JS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Login Modal -->
+  <div id="loginModal" class="login-overlay active">
+    <div class="login-panel">
+      <div class="login-icon">
+        <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+          <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+        </svg>
+      </div>
+      <h2>OmniVision SOC</h2>
+      <p>Centro de Operaciones de Seguridad</p>
+      <form id="loginForm">
+        <input type="password" id="loginPassword" placeholder="Contraseña de acceso" required />
+        <button type="submit" id="btnLogin" class="btn btn-primary">Desbloquear Panel</button>
+      </form>
+      <p id="loginError" class="login-error"></p>
+    </div>
+  </div>
+
+  <div class="app-container" id="mainApp" style="display: none;">
+    <!-- Header -->
+    <header class="navbar">
+      <div class="brand">
+        <div class="logo-icon">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+            <path d="M22 12h-4l-3 9L9 3l-3 9H2"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>MikroVision <span>Syslog Hub</span></h1>
+          <p class="subtitle">Center for MikroTik RouterOS Live Logs & Security Events</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div class="connection-status" id="connectionStatus">
+          <span class="status-dot pulsing"></span>
+          <span class="status-text">Conectando...</span>
+        </div>
+        <a href="#" id="btnBackDashboard" onclick="window.location.href = window.location.protocol + '//' + window.location.hostname + ':80'; return false;" class="btn btn-secondary" style="background: rgba(99, 102, 241, 0.15); border-color: rgba(99, 102, 241, 0.4); color: #a5b4fc; display: inline-flex; align-items: center; gap: 6px; text-decoration: none;" title="Volver al Centro de Control en Puerto 80">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+            <polyline points="9 22 9 12 15 12 15 22"></polyline>
+          </svg>
+          <span>🏠 Dashboard Principal (:80)</span>
+        </a>
+        <div class="dropdown">
+          <button class="btn btn-secondary" id="btnMenuToggle">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="3" y1="12" x2="21" y2="12"></line>
+              <line x1="3" y1="6" x2="21" y2="6"></line>
+              <line x1="3" y1="18" x2="21" y2="18"></line>
+            </svg>
+            Opciones
+          </button>
+          <div class="dropdown-menu" id="dropdownMenu">
+            <a href="#" class="dropdown-item" onclick="window.location.href = window.location.protocol + '//' + window.location.hostname + ':80'; return false;">🏠 Ir a Dashboard Principal (:80)</a>
+            <div class="dropdown-divider"></div>
+            <button class="dropdown-item" id="btnSettings">⚙️ Ajustes y Reglas IDS Suricata</button>
+            <button class="dropdown-item" id="btnAlias">🏷️ Alias de Puertos</button>
+            <button class="dropdown-item" id="btnHistory">🕰️ Buscador Histórico (DB)</button>
+            <button class="dropdown-item" id="btnGuide">📖 Guía MikroTik</button>
+            <button class="dropdown-item" id="btnExportCsv">📥 Exportar Historial (CSV)</button>
+            <button class="dropdown-item" id="btnSocMode">🖥️ Modo SOC (Pantalla Completa)</button>
+            <button class="dropdown-item" id="btnToggleAlerts">🔕 Activar Alertas de Sonido</button>
+            <button class="dropdown-item" id="btnTestAlert" style="color: #fb7185;">☣️ Inyectar Alerta IDS de Prueba</button>
+            <div class="dropdown-divider"></div>
+            <button class="dropdown-item text-danger" id="btnClearLogs">🗑️ Vaciar Logs Actuales</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Suricata IDS Intrusion Alert Banner (Exact Match to Mockup) -->
+    <div class="ids-alert-banner" id="idsAlertBanner">
+      <div class="ids-alert-left">
+        <span class="ids-pulse-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg></span>
+        <div class="ids-alert-info">
+          <div class="ids-alert-top">
+            <span class="ids-tag-crit">SURICATA IDS INTRUSION ALERT</span>
+            <span class="ids-alert-timestamp" id="idsAlertTimestamp">LIVE &bull; Prioridad 1 [CRÍTICO]</span>
+          </div>
+          <p class="ids-alert-msg" id="idsAlertMsg">
+            [CRITICAL] ET MALWARE Win32/Zbot Suspicious Inbound Activity (CVE-2018-0243)
+          </p>
+        </div>
+      </div>
+      <div class="ids-alert-right">
+        <div class="ids-endpoints-flow">
+          <span class="flow-src" id="idsAlertSrc">185.112.98.24 (Russia)</span>
+          <span class="flow-arrow">&rarr;</span>
+          <span class="flow-dst" id="idsAlertDst">192.168.88.1 (Router)</span>
+        </div>
+        <span class="ids-severity-badge high" id="idsAlertSeverity">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          High Severity
+        </span>
+      </div>
+    </div>
+
+    <!-- Metrics Bar -->
+    <section class="metrics-grid">
+      <div class="metric-card cyan" id="cardTotal">
+        <div class="metric-icon">📊</div>
+        <div class="metric-content">
+          <span class="metric-label">Total Eventos</span>
+          <span class="metric-value" id="statTotal">0</span>
+        </div>
+      </div>
+      <div class="metric-card red" id="cardFirewall">
+        <div class="metric-icon">🛡️</div>
+        <div class="metric-content">
+          <span class="metric-label">Firewall Drops</span>
+          <span class="metric-value" id="statFirewall">0</span>
+        </div>
+      </div>
+      <div class="metric-card blue" id="cardDhcp">
+        <div class="metric-icon">📡</div>
+        <div class="metric-content">
+          <span class="metric-label">Concesiones DHCP</span>
+          <span class="metric-value" id="statDhcp">0</span>
+        </div>
+      </div>
+      <div class="metric-card amber" id="cardWarnings">
+        <div class="metric-icon">⚠️</div>
+        <div class="metric-content">
+          <span class="metric-label">Advertencias / Errores</span>
+          <span class="metric-value" id="statWarnings">0</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Charts Dashboard -->
+    <section class="charts-grid">
+      <!-- Row 1: Line Chart & Map -->
+      <div class="chart-card">
+        <div class="chart-header">
+          <h4><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg> Actividad por Minuto (Última hora)</h4>
+        </div>
+        <div class="chart-body">
+          <canvas id="activityChart"></canvas>
+        </div>
+      </div>
+      
+      <div class="chart-card">
+        <div class="chart-header">
+          <h4><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg> Radar Mundial (Live)</h4>
+        </div>
+        <div class="chart-body" style="padding: 0; overflow: hidden; border-radius: 0 0 16px 16px;">
+          <div id="worldMap" style="width: 100%; height: 100%; min-height: 250px;"></div>
+        </div>
+      </div>
+
+      <!-- Row 2: Top Ports & Top IPs -->
+      <div class="chart-card">
+        <div class="chart-header">
+          <h4><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/></svg> Objetivos (Top Puertos)</h4>
+        </div>
+        <div class="chart-body">
+          <canvas id="portsChart"></canvas>
+        </div>
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-header">
+          <h4><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg> Top IPs de Origen (Firewall)</h4>
+        </div>
+        <div class="chart-body" id="topAttackersBody" style="display:block; overflow-y:auto;">
+          <!-- Table will be injected here -->
+          <div style="text-align: center; color: var(--text-muted); font-size: 0.8rem; padding-top: 20px;">Esperando datos del Firewall...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SIEM Query Bar (Matching omnivision_preview.jpg) -->
+    <div class="siem-query-bar">
+      <div class="siem-query-input-wrap">
+        <span class="siem-query-prefix">SPL &gt;</span>
+        <input type="text" id="siemQueryInput" class="siem-query-input" value='search sourcetype="syslog" router="MikroTik" action="DROP" | stats count by src_ip' placeholder="Escribe consulta SIEM o filtro (ej: DROP, DHCP, Suricata)..." />
+      </div>
+      <button class="btn btn-primary btn-execute-query" id="btnExecuteQuery">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+        <span>Execute Query</span>
+      </button>
+    </div>
+
+    <!-- Controls & Filter Toolbar -->
+    <section class="toolbar-card">
+      <div class="search-box">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input type="text" id="searchInput" placeholder="Buscar por IP, interfaz, usuario, texto o regla de firewall...">
+      </div>
+
+      <div class="time-filter">
+        <select id="timeRangeSelect" class="time-select">
+          <option value="all">🕒 Todo el historial</option>
+          <option value="15">Últimos 15 minutos</option>
+          <option value="60">Última 1 hora</option>
+          <option value="360">Últimas 6 horas</option>
+          <option value="1440">Últimas 24 horas</option>
+        </select>
+      </div>
+
+      <div class="filter-badges" id="filterBadges">
+        <button class="chip active" data-filter="all">Todos</button>
+        <button class="chip chip-ids" data-filter="ids">☣️ Suricata IDS</button>
+        <button class="chip" data-filter="firewall">🛡️ Firewall</button>
+        <button class="chip" data-filter="dhcp">📡 DHCP</button>
+        <button class="chip" data-filter="vpn">🔐 VPN</button>
+        <button class="chip" data-filter="warning">⚠️ Warning</button>
+        <button class="chip" data-filter="error">🚨 Error</button>
+        <button class="chip" data-filter="info">ℹ️ Info</button>
+      </div>
+
+      <div class="stream-controls">
+        <button class="btn btn-toggle-stream active" id="btnToggleStream">
+          <span class="pause-icon">⏸ Pausar Stream</span>
+          <span class="play-icon" style="display:none;">▶ Reanudar Stream</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Live Logs Viewer Table -->
+    <main class="main-content">
+      <div class="table-container">
+        <table class="logs-table">
+          <thead>
+            <tr>
+              <th width="160">Fecha / Hora</th>
+              <th width="140">Router / Host</th>
+              <th width="140">Tópico / Categoría</th>
+              <th width="110">Nivel</th>
+              <th>Mensaje de Evento</th>
+            </tr>
+          </thead>
+          <tbody id="logsTbody">
+            <tr class="empty-row">
+              <td colspan="5">Esperando recepción de eventos Syslog desde MikroTik...</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </main>
+
+    <!-- Footer -->
+    <footer class="footer">
+      <span>MikroVision RouterOS Syslog Hub &bull; Compatible RouterOS v6 / v7 &bull; Puerto Syslog UDP/TCP 514</span>
+    </footer>
+  </div>
+
+  <!-- Modal Alias Puertos -->
+  <div class="modal-overlay" id="aliasModal">
+    <div class="modal-card" style="max-width: 500px;">
+      <div class="modal-header">
+        <h3>🏷️ Alias de Puertos</h3>
+        <button class="close-btn" id="btnCloseAliasModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p>Define nombres para los puertos más atacados. Cuando el radar detecte un ataque a estos puertos, mostrará el nombre en vez del número.</p>
+        
+        <div style="display:flex; gap:10px; margin-bottom:20px;">
+          <input type="number" id="newAliasPort" placeholder="Puerto (ej: 8291)" class="form-input" style="width: 120px;">
+          <input type="text" id="newAliasName" placeholder="Nombre (ej: Winbox)" class="form-input" style="flex:1;">
+          <button class="btn" id="btnAddAlias">Añadir</button>
+        </div>
+
+        <div class="table-container" style="max-height: 250px; overflow-y: auto;">
+          <table class="logs-table" style="min-width: 100%;">
+            <thead>
+              <tr>
+                <th width="100">Puerto</th>
+                <th>Alias (Servicio)</th>
+                <th width="80">Acción</th>
+              </tr>
+            </thead>
+            <tbody id="aliasTbody">
+            </tbody>
+          </table>
+        </div>
+        
+        <div style="display: flex; gap: 15px; margin-top: 25px; justify-content: flex-end;">
+          <button class="btn btn-secondary" id="btnCancelAlias">Cancelar</button>
+          <button class="btn" id="btnSaveAlias">Guardar Cambios</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Guide for MikroTik RouterOS Setup -->
+  <div class="modal-overlay" id="guideModal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>🚀 Configuración de Syslog en MikroTik RouterOS</h3>
+        <button class="close-btn" id="btnCloseModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p>Ejecuta los siguientes comandos en la terminal de WinBox / SSH de tus routers MikroTik para reenviar todos los eventos a esta máquina VM:</p>
+        
+        <div class="code-block-header">
+          <span>RouterOS CLI Script</span>
+          <button class="btn-copy" id="btnCopyScript">Copiar Comandos</button>
+        </div>
+        <pre class="code-snippet" id="scriptSnippet">/system logging action
+add name=mikrovisionsyslog target=remote remote=IP_DE_TU_VM remote-port=514 bsd-syslog=yes syslog-facility=daemon
+
+/system logging
+add action=mikrovisionsyslog topics=info
+add action=mikrovisionsyslog topics=warning
+add action=mikrovisionsyslog topics=error
+add action=mikrovisionsyslog topics=critical
+add action=mikrovisionsyslog topics=firewall
+add action=mikrovisionsyslog topics=dhcp
+add action=mikrovisionsyslog topics=account
+add action=mikrovisionsyslog topics=vpn
+add action=mikrovisionsyslog topics=system</pre>
+
+        <p class="note">⚠️ Sustituye <code>IP_DE_TU_VM</code> por la dirección IP donde has arrancado este contenedor Docker.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-overlay" id="settingsModal">
+    <div class="modal-content" style="max-width: 400px;">
+      <div class="modal-header">
+        <h3 class="modal-title">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+          Configuración
+        </h3>
+        <button class="close-btn" id="btnCloseSettings">&times;</button>
+      </div>
+      <div class="modal-body">
+        
+        <div style="display: flex; flex-direction: column; gap: 16px; margin-top: 10px;">
+          <label style="display: flex; flex-direction: column; gap: 8px;">
+            <span style="font-weight: 600; font-size: 0.9rem;">Rotación Automática de Logs</span>
+            <div style="display: flex; align-items: center; gap: 10px; background: rgba(0,0,0,0.3); padding: 12px; border-radius: 8px; border: 1px solid var(--border-card);">
+              <input type="checkbox" id="chkEnableRotation" style="width: 18px; height: 18px; accent-color: var(--primary-cyan);">
+              <span style="font-size: 0.85rem; color: var(--text-dim);">Activar rotación y archivado diario</span>
+            </div>
+          </label>
+          
+          <label style="display: flex; flex-direction: column; gap: 8px;">
+            <span style="font-weight: 600; font-size: 0.9rem;">Hora de Rotación</span>
+            <input type="time" id="timeRotation" style="padding: 10px; border-radius: 8px; background: rgba(0,0,0,0.4); border: 1px solid var(--border-card); color: white; font-family: 'Inter';">
+            <span style="font-size: 0.75rem; color: var(--text-muted);">Elige la hora local a la que se vaciará el panel y se guardará el histórico.</span>
+          </label>
+
+          <!-- Sonda IDS Suricata Rules Management -->
+          <div style="border-top: 1px solid var(--border-card); margin-top: 6px; padding-top: 14px; display: flex; flex-direction: column; gap: 10px;">
+            <div style="display: flex; align-items: center; justify-content: space-between;">
+              <span style="font-weight: 700; font-size: 0.9rem; color: #38bdf8;">🛡️ Reglas Sonda Suricata IDS</span>
+              <span id="suricataRuleBadge" style="font-size: 0.75rem; background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.3); padding: 2px 8px; border-radius: 99px; font-weight: 600;">0 firmas</span>
+            </div>
+            
+            <label style="display: flex; flex-direction: column; gap: 6px;">
+              <span style="font-size: 0.85rem; font-weight: 600;">Frecuencia de Actualización Automática</span>
+              <select id="selSuricataInterval" style="padding: 10px; border-radius: 8px; background: rgba(0,0,0,0.4); border: 1px solid var(--border-card); color: white; font-family: 'Inter'; font-size: 0.85rem;">
+                <option value="30" selected>🗓️ Cada 30 días (Mensual) — [Por defecto]</option>
+                <option value="14">🛡️ Cada 2 semanas (Quincenal)</option>
+                <option value="7">📅 Cada semana (7 días)</option>
+                <option value="5">⏱️ Cada 5 días</option>
+                <option value="0">⏸️ Desactivado (Solo Manual)</option>
+              </select>
+            </label>
+
+            <div style="font-size: 0.75rem; color: var(--text-dim); display: flex; flex-direction: column; gap: 4px; background: rgba(0,0,0,0.25); padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.05);">
+              <div><strong>Última actualización:</strong> <span id="lblSuricataLastUpdate" style="color: #cbd5e1;">Nunca</span></div>
+              <div><strong>Próxima programada:</strong> <span id="lblSuricataNextUpdate" style="color: #cbd5e1;">En 30 días</span></div>
+              <div id="lblSuricataStatus" style="color: #38bdf8; font-weight: 500; font-size: 0.7rem; margin-top: 2px;">Programado cada 30 días</div>
+            </div>
+
+            <button type="button" id="btnTriggerSuricataUpdate" class="btn" style="background: rgba(56, 189, 248, 0.2); border: 1px solid rgba(56, 189, 248, 0.4); color: #38bdf8; padding: 10px; font-weight: 600; font-size: 0.85rem; border-radius: 8px; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; transition: all 0.2s;">
+              <span id="suricataSpinner" style="display: none; width: 12px; height: 12px; border: 2px solid #38bdf8; border-top-color: transparent; border-radius: 50%; animation: spin 1s linear infinite;"></span>
+              <span id="btnSuricataText">🔄 Actualizar Firmas Ahora</span>
+            </button>
+          </div>
+          
+          <button class="btn-copy" id="btnSaveSettings" style="margin-top: 10px; width: 100%; text-align: center; justify-content: center; padding: 12px;">Guardar Ajustes</button>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- Side Panel for Log Details -->
+  <div class="side-panel-overlay" id="sidePanelOverlay"></div>
+  <div class="side-panel" id="sidePanel">
+    <div class="side-panel-header">
+      <div class="side-panel-title">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+        Detalles del Evento
+      </div>
+      <button class="close-btn" id="btnCloseSidePanel">&times;</button>
+    </div>
+    <div class="side-panel-body" id="sidePanelBody">
+      <!-- Details will be injected here -->
+    </div>
+  </div>
+
+  <!-- History Modal -->
+  <div class="modal-overlay" id="historyModal">
+    <div class="modal-card" style="max-width: 90%; height: 85vh; display: flex; flex-direction: column;">
+      <div class="modal-header">
+        <h3>🕰️ Buscador Histórico (MongoDB)</h3>
+        <button class="close-btn" id="btnCloseHistory">&times;</button>
+      </div>
+      <div class="modal-body" style="display: flex; flex-direction: column; flex: 1; overflow: hidden;">
+        <div style="display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap;">
+          <div style="display:flex; flex-direction:column; gap:4px;">
+            <label style="font-size:0.7rem; color:var(--text-muted)">Desde:</label>
+            <input type="datetime-local" id="histDateFrom" style="background:rgba(0,0,0,0.4); border:1px solid var(--border-card); color:#fff; padding:8px; border-radius:6px; font-family:'Inter';">
+          </div>
+          <div style="display:flex; flex-direction:column; gap:4px;">
+            <label style="font-size:0.7rem; color:var(--text-muted)">Hasta:</label>
+            <input type="datetime-local" id="histDateTo" style="background:rgba(0,0,0,0.4); border:1px solid var(--border-card); color:#fff; padding:8px; border-radius:6px; font-family:'Inter';">
+          </div>
+          <div style="display:flex; flex-direction:column; gap:4px; flex:1; min-width:200px;">
+            <label style="font-size:0.7rem; color:var(--text-muted)">Búsqueda:</label>
+            <div style="display:flex; gap:8px;">
+              <input type="text" id="histSearch" placeholder="IP, severidad o texto (ej: 8.8.8.8, firewall, error)" style="flex:1; background:rgba(0,0,0,0.4); border:1px solid var(--border-card); color:#fff; padding:8px; border-radius:6px; font-family:'Inter';">
+              <button class="btn btn-secondary" id="btnHistSearch" style="background: var(--primary-cyan); color: #000; padding:8px 20px; border:none; border-radius:6px; cursor:pointer; font-weight:600;">Buscar</button>
+            </div>
+          </div>
+        </div>
+        
+        <div class="table-container" style="flex: 1; overflow: auto; border-radius: 8px; border: 1px solid var(--border-card);">
+          <table class="logs-table">
+            <thead>
+              <tr>
+                <th width="160">Fecha / Hora</th>
+                <th width="140">Router</th>
+                <th width="140">Tópico</th>
+                <th width="110">Nivel</th>
+                <th>Mensaje</th>
+              </tr>
+            </thead>
+            <tbody id="histLogsTbody">
+              <tr class="empty-row">
+                <td colspan="5" style="padding: 40px;">Utiliza los filtros de arriba para buscar en la base de datos (se munospace; font-size: 0.75rem; color: #94a3b8; line-height: 1.5; white-space: pre-wrap; word-break: break-all;">Cargando registros del contenedor...</pre>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

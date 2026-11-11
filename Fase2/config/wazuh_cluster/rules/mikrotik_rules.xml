@@ -1,0 +1,83 @@
+<!-- Reglas personalizadas para MikroTik RouterOS (ID Range: 100060 - 100099) -->
+<group name="syslog,mikrotik,">
+
+  <!-- 1. Fallo de Login en MikroTik (Nivel 7 - Alerta Urgente en Tiempo Real) -->
+  <rule id="100060" level="7">
+    <if_sid>2501</if_sid>
+    <hostname>mkJoseRamon</hostname>
+    <description>MikroTik (mkJoseRamon): Fallo de autenticación en RouterOS</description>
+    <mitre>
+      <id>T1110</id>
+    </mitre>
+    <group>authentication_failed,mikrotik,</group>
+  </rule>
+
+  <!-- 2. Login Exitoso en horario habitual de 15:00 a 21:00 (Nivel 5 - Auditoría normal) -->
+  <rule id="100062" level="5">
+    <if_sid>2501</if_sid>
+    <hostname>mkJoseRamon</hostname>
+    <match>logged in</match>
+    <description>MikroTik (mkJoseRamon): Inicio de sesión exitoso en RouterOS</description>
+    <mitre>
+      <id>T1078</id>
+    </mitre>
+    <group>authentication_success,mikrotik,</group>
+  </rule>
+
+  <!-- 2.1 Login Exitoso FUERA DE HORARIO: antes de 15:00 o después de 21:00 (Nivel 9 - Alerta Crítica) -->
+  <rule id="100063" level="9">
+    <if_sid>100062</if_sid>
+    <time>9 pm - 3 pm</time>
+    <description>MikroTik (mkJoseRamon): ⚠️ ALERTA: Inicio de sesión exitoso FUERA DE HORARIO</description>
+    <mitre>
+      <id>T1078</id>
+    </mitre>
+    <group>authentication_success,mikrotik,anomalous_login,</group>
+  </rule>
+
+  <!-- 3. Escaneo de Puertos Activo / Port Scan (Nivel 8 - Alerta Crítica en Tiempo Real) -->
+  <rule id="100071" level="8">
+    <match>BL-PORTSCAN</match>
+    <description>MikroTik: Escaneo de puertos (Port Scan) bloqueado por Firewall</description>
+    <mitre>
+      <id>T1046</id>
+    </mitre>
+    <group>firewall_drop,mikrotik,port_scan,</group>
+  </rule>
+
+  <!-- 4. Bloqueos de Perímetro para el Contador del Informe Diario (Nivel 4) -->
+  <rule id="100070" level="4">
+    <decoded_as>mikrotik-firewall</decoded_as>
+    <description>MikroTik: Bloqueo de perímetro registrado por Firewall</description>
+    <group>firewall_drop,mikrotik,connection_attempt,</group>
+  </rule>
+
+  <!-- 5. Conexión de Usuario VPN (Nivel 7) -->
+  <rule id="100080" level="7">
+    <match>connected|wireguard: peer</match>
+    <description>MikroTik: Conexión de usuario establecida por VPN</description>
+    <group>vpn,mikrotik,connection,</group>
+  </rule>
+
+  <!-- 6. NUEVO DISPOSITIVO DINÁMICO NO REGISTRADO EN LAN (Nivel 8 - Alerta Dinámica) -->
+  <rule id="100081" level="8">
+    <match>NUEVO-DISPOSITIVO-LAN</match>
+    <description>MikroTik: 🚨 NUEVO dispositivo dinámico no registrado en LAN</description>
+    <group>dhcp,mikrotik,new_device,</group>
+  </rule>
+
+  <!-- 7. Caída de Enlace Fibra WAN DIGI (Nivel 9) -->
+  <rule id="100082" level="9">
+    <match>pppoe-out-DIGI: disconnected|01-Internet: link down</match>
+    <description>MikroTik: 🚨 Caída de conexión a Internet (Enlace DIGI WAN Down)</description>
+    <group>interface,mikrotik,wan_down,</group>
+  </rule>
+
+  <!-- 8. Recuperación de Enlace Fibra WAN DIGI (Nivel 7) -->
+  <rule id="100083" level="7">
+    <match>pppoe-out-DIGI: connected|01-Internet: link up</match>
+    <description>MikroTik: 🟢 Conexión a Internet restablecida (Enlace DIGI WAN Up)</description>
+    <group>interface,mikrotik,wan_up,</group>
+  </rule>
+
+</group>

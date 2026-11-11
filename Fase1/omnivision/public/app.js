@@ -1,0 +1,1364 @@
+document.addEventListener('DOMContentLoaded', () => {
+  let logsStore = [];
+  let isStreamPaused = false;
+  let activeFilter = 'all';
+  let activeTimeRange = 'all';
+  let searchQuery = '';
+  let ws = null;
+  let activityChartInstance = null;
+  let portsChartInstance = null;
+  let worldMap = null;
+  let mapMarkers = {}; // Store markers by IP
+
+  // DOM Elements
+  const logsTbody = document.getElementById('logsTbody');
+  const searchInput = document.getElementById('searchInput');
+  const timeRangeSelect = document.getElementById('timeRangeSelect');
+  const filterBadges = document.getElementById('filterBadges');
+  const btnToggleStream = document.getElementById('btnToggleStream');
+  const btnClearLogs = document.getElementById('btnClearLogs');
+  const connectionStatus = document.getElementById('connectionStatus');
+  const topAttackersBody = document.getElementById('topAttackersBody');
+  const guideModal = document.getElementById('guideModal');
+  const btnGuide = document.getElementById('btnGuide');
+  const btnCloseModal = document.getElementById('btnCloseModal');
+  const btnCopyScript = document.getElementById('btnCopyScript');
+  const scriptSnippet = document.getElementById('scriptSnippet');
+  
+  // CSV & Alerts & SOC Elements
+  const btnMenuToggle = document.getElementById('btnMenuToggle');
+  const dropdownMenu = document.getElementById('dropdownMenu');
+  const btnExportCsv = document.getElementById('btnExportCsv');
+  const btnToggleAlerts = document.getElementById('btnToggleAlerts');
+  const btnSocMode = document.getElementById('btnSocMode');
+  
+  // Settings Modal Elements
+  const settingsModal = document.getElementById('settingsModal');
+  const btnSettings = document.getElementById('btnSettings');
+  const btnCloseSettings = document.getElementById('btnCloseSettings');
+  const chkEnableRotation = document.getElementById('chkEnableRotation');
+  const timeRotation = document.getElementById('timeRotation');
+  const btnSaveSettings = document.getElementById('btnSaveSettings');
+
+  // Alias Modal Elements
+  const aliasModal = document.getElementById('aliasModal');
+  const btnAlias = document.getElementById('btnAlias');
+  const btnCloseAliasModal = document.getElementById('btnCloseAliasModal');
+  const btnCancelAlias = document.getElementById('btnCancelAlias');
+  const btnSaveAlias = document.getElementById('btnSaveAlias');
+  const btnAddAlias = document.getElementById('btnAddAlias');
+  const aliasTbody = document.getElementById('aliasTbody');
+  const newAliasPort = document.getElementById('newAliasPort');
+  const newAliasName = document.getElementById('newAliasName');
+  let currentAliases = {};
+
+  // Side Panel Elements
+  const sidePanel = document.getElementById('sidePanel');
+  const sidePanelOverlay = document.getElementById('sidePanelOverlay');
+  const btnCloseSidePanel = document.getElementById('btnCloseSidePanel');
+  const sidePanelBody = document.getElementById('sidePanelBody');
+
+  // Stats elements
+  const statTotal = document.getElementById('statTotal');
+  const statFirewall = document.getElementById('statFirewall');
+  const statDhcp = document.getElementById('statDhcp');
+  const statWarnings = document.getElementById('statWarnings');
+
+  // Login Elements
+  const loginModal = document.getElementById('loginModal');
+  const mainApp = document.getElementById('mainApp');
+  const loginForm = document.getElementById('loginForm');
+  const loginPassword = document.getElementById('loginPassword');
+  const loginError = document.getElementById('loginError');
+  let authToken = localStorage.getItem('omnivision_token') || '';
+
+  if (authToken) {
+    // Attempt auto-login if token exists
+    doLogin(authToken, true);
+  }
+
+  loginForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const pwd = loginPassword.value;
+    doLogin(pwd, false);
+  });
+
+  function initMap() {
+    if (document.getElementById('worldMap')) {
+      worldMap = L.map('worldMap', { zoomControl: false }).setView([20, 0], 2);
+      
+      // Use OpenStreetMap with a CSS invert filter to get a free Dark map without API keys
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap',
+        className: 'dark-map-tiles',
+        maxZoom: 19
+      }).addTo(worldMap);
+    }
+  }
+
+  const geoIpCache = {};
+
+  async function plotIpOnMap(ip, severity) {
+    if (!worldMap || !ip || ip.startsWith('192.168.') || ip.startsWith('10.') || ip.match(/^172\.(1[6-9]|2[0-9]|3[0-1])\./)) return;
+    
+    // Avoid re-plotting immediately if we already plotted it
+    if (mapMarkers[ip]) {
+      const marker = mapMarkers[ip];
+      marker.setRadius(Math.min(marker.getRadius() + 1, 15)); // Grow slightly to show repeated attacks
+      return;
+    }
+
+    try {
+      let geo = geoIpCache[ip];
+      if (!geo) {
+        // We use ip-api.com for free fast lookups (Note: HTTP only if not PRO, but we use HTTPS if domain supports it, else we fallback to ipapi.co)
+        const res = await fetch(`https://ipapi.co/${ip}/json/`);
+        geo = await res.json();
+        if (geo.error) return;
+        geoIpCache[ip] = geo;
+      }
+
+      const color = severity === 'critical' ? '#ef4444' : '#f59e0b';
+      
+      const marker = L.circleMarker([geo.latitude, geo.longitude], {
+        radius: 6,
+        fillColor: color,
+        color: '#fff',
+        weight: 1,
+        opacity: 1,
+        fillOpacity: 0.8
+      }).addTo(worldMap);
+
+      marker.bindPopup(`
+        <div style="background:#121a2c; color:#fff; border-radius:4px; padding:4px;">
+          <strong style="color:#00f2fe">${ip}</strong><br>
+          ${geo.city}, ${geo.country_name} ${geo.country}<br>
+          ISP: ${geo.org}
+        </div>
+      `);
+
+      mapMarkers[ip] = marker;
+      
+    } catch (err) {
+      console.error('GeoIP Error:', err);
+    }
+  }
+
+  function doLogin(password, isAuto) {
+    const btn = document.getElementById('btnLogin');
+    if(btn) btn.textContent = 'Verificando...';
+    
+    fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password })
+    })
+    .then(res => res.json())
+    .then(data => {
+      if (data.success) {
+        authToken = data.token;
+        localStorage.setItem('omnivision_token', authToken);
+        loginModal.classList.remove('active');
+        mainApp.style.display = 'flex';
+        
+        // Start app
+        initMap();
+        fetchSettings();
+        fetchInitialLogs();
+        connectWebSocket();
+      } else {
+        if (!isAuto) {
+          loginError.textContent = 'Contraseña incorrecta';
+          if(btn) btn.textContent = 'Desbloquear Panel';
+          loginPassword.value = '';
+        } else {
+          localStorage.removeItem('omnivision_token');
+          authToken = '';
+        }
+      }
+    })
+    .catch(err => {
+      if (!isAuto) loginError.textContent = 'Error de conexión al servidor';
+      if(btn) btn.textContent = 'Desbloquear Panel';
+    });
+  }
+
+  function fetchSettings() {
+    fetch('/api/settings', {
+      headers: { 'Authorization': `Bearer ${authToken}` }
+    })
+    .then(res => res.json())
+    .then(data => {
+      if (data.success && data.settings) {
+        appSettings = data.settings;
+        if (!appSettings.portAliases) appSettings.portAliases = {};
+      }
+    });
+  }
+
+  function fetchInitialLogs() {
+    fetch('/api/logs?limit=10000', {
+      headers: { 'Authorization': `Bearer ${authToken}` }
+    })
+      .then(res => res.json())
+      .then(data => {
+        if (data.success && data.logs) {
+          logsStore = data.logs.reverse(); // Newest first
+          
+          const ipRegex = /\b(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?->(\d{1,3}(?:\.\d{1,3}){3})(?::(\d+))?\b/;
+          const critRegex = /\b(?:\d{1,3}\.){3}\d{1,3}\b/;
+          
+          logsStore.forEach(logObj => {
+            logObj.timeMs = new Date(logObj.timestamp).getTime();
+            if (logObj.severity === 'firewall') {
+              const match = logObj.message.match(ipRegex);
+              if (match) {
+                logObj.atkSrcIp = match[1];
+                logObj.atkDestIp = match[2];
+                logObj.atkDestPort = match[3] ? `:${match[3]}` : '';
+                plotIpOnMap(logObj.atkSrcIp, 'warning');
+              }
+            } else if (logObj.severity === 'critical') {
+              const match = logObj.message.match(critRegex);
+              if (match) {
+                plotIpOnMap(match[0], 'critical');
+              }
+            }
+          });
+
+          if (logsStore.length > 0) {
+            // Set last received time to the timestamp of the most recent log
+            lastLogReceivedTime = new Date(logsStore[0].timestamp).getTime();
+          }
+          
+          updateStats();
+          renderLogs();
+        }
+      })
+      .catch(err => console.error('Error fetching logs:', err));
+  }
+
+  let lastLogReceivedTime = 0;
+
+  function connectWebSocket() {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}/ws/logs?token=${authToken}`;
+
+    setConnectionStatus('connecting', 'Conectando WebSocket...');
+    ws = new WebSocket(wsUrl);
+
+    ws.onopen = () => {
+      setConnectionStatus('idle', 'Conectado (Esperando Tráfico UDP 514)');
+    };
+
+    ws.onmessage = (event) => {
+      lastLogReceivedTime = Date.now();
+      if (isStreamPaused) return;
+      try {
+        const logObj = JSON.parse(event.data);
+        
+        // Cache firewall IPs immediately to save CPU later
+        logObj.timeMs = new Date(logObj.timestamp).getTime();
+        if (logObj.severity === 'firewall') {
+          const ipRegex = /\b(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?->(\d{1,3}(?:\.\d{1,3}){3})(?::(\d+))?\b/;
+          const match = logObj.message.match(ipRegex);
+          if (match) {
+            logObj.atkSrcIp = match[1];
+            logObj.atkDestIp = match[2];
+            logObj.atkDestPort = match[3] ? `:${match[3]}` : '';
+            plotIpOnMap(logObj.atkSrcIp, 'warning');
+          }
+        } else if (logObj.severity === 'critical') {
+          const ipRegex = /\b(?:\d{1,3}\.){3}\d{1,3}\b/;
+          const match = logObj.message.match(ipRegex);
+          if (match) {
+            plotIpOnMap(match[0], 'critical');
+          }
+        }
+        // Handle system commands from the server
+        if (logObj.type === 'sys_clear_panel') {
+          logsStore = [];
+          updateStats();
+          renderLogs();
+          return;
+        }
+
+        // Exclude system notification logs from resetting activity timer if desired
+        if (logObj.host !== 'System') {
+          setConnectionStatus('active', '⚡ Recibiendo Tráfico en Vivo');
+        }
+        logsStore.unshift(logObj); // Add to top
+        
+        // Mantener hasta 10,000 logs en memoria para las estadísticas
+        if (logsStore.length > 10000) {
+          logsStore.pop();
+        }
+        
+        logsDirty = true;
+        
+        // Trigger visual pulse animation on metrics cards
+        if (typeof triggerPulse === 'function') {
+          triggerPulse(logObj.severity);
+        }
+
+        // Trigger Alert if enabled
+        if (alertsEnabled) {
+          if (logObj.severity === 'error' || logObj.severity === 'critical' || (logObj.topics && logObj.topics.includes('account'))) {
+            triggerAlert(logObj);
+          }
+        }
+      } catch (err) {
+        console.error('Error parsing WebSocket message:', err);
+      }
+    };
+
+    ws.onclose = () => {
+      setConnectionStatus('offline', 'Desconectado - Reintentando en 3s...');
+      setTimeout(connectWebSocket, 3000);
+    };
+
+    ws.onerror = () => {
+      setConnectionStatus('offline', 'Error de conexión');
+    };
+  }
+
+  // Throttle UI Updates to max 4 times per second for performance
+  let logsDirty = false;
+  setInterval(() => {
+    if (logsDirty && !isStreamPaused) {
+      updateStats();
+      renderLogs();
+      logsDirty = false;
+    }
+  }, 250);
+
+  setInterval(updateTrafficActivityStatus, 2000);
+
+  function updateTrafficActivityStatus() {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (lastLogReceivedTime === 0) {
+      setConnectionStatus('idle', 'Conectado (Esperando Tráfico UDP 514)');
+      return;
+    }
+    const elapsedSec = Math.floor((Date.now() - lastLogReceivedTime) / 1000);
+
+    if (elapsedSec <= 5) {
+      setConnectionStatus('active', '⚡ Recibiendo Tráfico en Vivo');
+    } else if (elapsedSec <= 60) {
+      setConnectionStatus('idle', `Conectado (Último log hace ${elapsedSec}s)`);
+    } else {
+      const mins = Math.floor(elapsedSec / 60);
+      if (mins < 60) {
+        setConnectionStatus('idle', `Conectado (Último log hace ${mins} min)`);
+      } else {
+        const hours = Math.floor(mins / 60);
+        setConnectionStatus('idle', `Conectado (Último log hace ${hours} h)`);
+      }
+    }
+  }
+
+  function setConnectionStatus(state, text) {
+    const dot = connectionStatus.querySelector('.status-dot');
+    const label = connectionStatus.querySelector('.status-text');
+    label.textContent = text;
+
+    if (state === 'active') {
+      dot.style.backgroundColor = '#10b981';
+      dot.classList.add('pulsing');
+    } else if (state === 'idle') {
+      dot.style.backgroundColor = '#38bdf8';
+      dot.classList.remove('pulsing');
+    } else if (state === 'connecting') {
+      dot.style.backgroundColor = '#f59e0b';
+      dot.classList.remove('pulsing');
+    } else {
+      dot.style.backgroundColor = '#ef4444';
+      dot.classList.remove('pulsing');
+    }
+  }
+
+  function updateStats() {
+    statTotal.textContent = logsStore.length;
+    statFirewall.textContent = logsStore.filter(l => l.severity === 'firewall').length;
+    statDhcp.textContent = logsStore.filter(l => l.severity === 'dhcp').length;
+    statWarnings.textContent = logsStore.filter(l => l.severity === 'warning' || l.severity === 'error' || l.severity === 'critical').length;
+    
+    try {
+      if (typeof Chart !== 'undefined') {
+        updateCharts();
+      }
+      updateTopAttackers();
+    } catch (err) {
+      console.error('Charts or Attackers failed to update:', err);
+    }
+  }
+
+  function triggerPulse(type) {
+    let cardId = '';
+    let pulseClass = '';
+    
+    if (type === 'firewall') { cardId = 'cardFirewall'; pulseClass = 'pulse-firewall'; }
+    else if (type === 'dhcp') { cardId = 'cardDhcp'; pulseClass = 'pulse-dhcp'; }
+    else if (type === 'error' || type === 'critical' || type === 'warning') { cardId = 'cardWarnings'; pulseClass = 'pulse-warning'; }
+    else { cardId = 'cardTotal'; pulseClass = 'pulse-total'; }
+
+    const card = document.getElementById(cardId);
+    if (card) {
+      card.classList.remove(pulseClass);
+      void card.offsetWidth; // trigger reflow
+      card.classList.add(pulseClass);
+    }
+    
+    // Always pulse total as well
+    if (type !== 'total' && type !== 'info') {
+      const cardTot = document.getElementById('cardTotal');
+      if (cardTot) {
+        cardTot.classList.remove('pulse-total');
+        void cardTot.offsetWidth;
+        cardTot.classList.add('pulse-total');
+      }
+    }
+  }
+
+  const geoCache = {};
+
+  async function resolveGeoIP(ip) {
+    if (ip.startsWith('192.168.') || ip.startsWith('10.') || ip.match(/^172\.(1[6-9]|2[0-9]|3[0-1])\./)) {
+      geoCache[ip] = { code: 'LAN', emoji: '🏠' };
+      return;
+    }
+    try {
+      const res = await fetch(`https://get.geojs.io/v1/ip/country/${ip}.json`);
+      if (res.ok) {
+        const data = await res.json();
+        geoCache[ip] = { code: data.country, emoji: getFlagEmoji(data.country) };
+        return;
+      }
+    } catch (e) {}
+    geoCache[ip] = { code: 'UNK', emoji: '🏴‍☠️' };
+  }
+
+  function getFlagEmoji(countryCode) {
+    if (!countryCode || countryCode.length !== 2) return '🏴‍☠️';
+    const codePoints = countryCode.toUpperCase().split('').map(char => 127397 + char.charCodeAt(0));
+    return String.fromCodePoint(...codePoints);
+  }
+
+  function updateTopAttackers() {
+    const attackers = {};
+    const tenMinAgo = Date.now() - 10 * 60 * 1000;
+
+    // Only process firewall logs with cached attacker info from the last 10 mins
+    const recentFirewall = logsStore.filter(l => l.severity === 'firewall' && l.atkSrcIp && l.timeMs > tenMinAgo);
+
+    recentFirewall.forEach(log => {
+      const srcIp = log.atkSrcIp;
+      const target = `${log.atkDestIp}${log.atkDestPort}`;
+      const key = `${srcIp}|${target}`;
+      
+      if (!attackers[key]) {
+        attackers[key] = { srcIp, target, count: 0 };
+      }
+      attackers[key].count++;
+    });
+
+    const sortedAttackers = Object.values(attackers).sort((a, b) => b.count - a.count).slice(0, 50); // Top 50
+
+    if (sortedAttackers.length === 0) {
+      topAttackersBody.innerHTML = '<div style="text-align: center; color: var(--text-muted); font-size: 0.8rem; padding-top: 20px;">No se han detectado bloqueos con IP Origen.</div>';
+      return;
+    }
+
+    const html = sortedAttackers.map(att => {
+      let geo = geoCache[att.srcIp];
+      if (!geo) {
+        geoCache[att.srcIp] = { pending: true, emoji: '⏳' };
+        geo = geoCache[att.srcIp];
+        resolveGeoIP(att.srcIp).then(() => {
+          updateTopAttackers(); // Re-render when done
+        });
+      }
+
+      return `
+      <div class="attacker-row">
+        <div>
+          <div class="attacker-ip">
+            <span title="${geo.code || 'Buscando...'}">${geo.emoji}</span> ${att.srcIp}
+            <button class="btn-copy-ip" data-ip="${att.srcIp}" title="Copiar IP" style="background:transparent; border:none; cursor:pointer; margin-left:4px; opacity:0.6; padding:0; color:var(--text-main);">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+            </button>
+          </div>
+          <div class="attacker-dest">hacia ${att.target}</div>
+        </div>
+        <div class="attacker-count">${att.count} int.</div>
+      </div>
+    `}).join('');
+
+    topAttackersBody.innerHTML = html;
+  }
+
+  // Handle Copy IP clicks via event delegation
+  const topAttackersBodyElement = document.getElementById('topAttackersBody');
+  topAttackersBodyElement.addEventListener('click', (e) => {
+    const btn = e.target.closest('.btn-copy-ip');
+    if (btn) {
+      const ip = btn.getAttribute('data-ip');
+      navigator.clipboard.writeText(ip).then(() => {
+        const originalHtml = btn.innerHTML;
+        btn.innerHTML = '✅';
+        setTimeout(() => {
+          btn.innerHTML = originalHtml;
+        }, 1500);
+      }).catch(err => console.error('Error copying IP: ', err));
+    }
+  });
+
+  function updateCharts() {
+    // Distribution Chart Data - Single pass for performance
+    const counts = logsStore.reduce((acc, l) => {
+      if (l.severity === 'firewall') acc.firewall++;
+      else if (l.severity === 'dhcp') acc.dhcp++;
+      else if (l.severity === 'vpn') acc.vpn++;
+      else if (l.severity === 'error' || l.severity === 'critical') acc.error++;
+      else if (l.severity === 'warning') acc.warning++;
+      else acc.info++;
+      return acc;
+    }, { firewall: 0, dhcp: 0, vpn: 0, error: 0, warning: 0, info: 0 });
+
+    // Activity Line Chart Data
+    // Group logs by hour for the last 24 hours
+    const now = Date.now();
+    const hoursLabels = [];
+    const hoursData = [];
+    
+    // Initialize 24 buckets (last 24 hours)
+    for (let i = 23; i >= 0; i--) {
+      const d = new Date(now - i * 60 * 60 * 1000);
+      hoursLabels.push(d.getHours().toString().padStart(2, '0') + ':00');
+      hoursData.push(0);
+    }
+
+    logsStore.forEach(log => {
+      const logTime = log.timeMs || new Date(log.timestamp).getTime();
+      const diffMs = now - logTime;
+      const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
+      if (diffHours >= 0 && diffHours < 24) {
+        hoursData[23 - diffHours]++;
+      }
+    });
+
+    // Chart Options
+    Chart.defaults.color = '#9ca3af';
+    Chart.defaults.font.family = 'Inter';
+
+    // Count top ports
+    const portCounts = {};
+    logsStore.forEach(log => {
+      if (log.severity === 'firewall' && log.atkDestPort) {
+        const p = log.atkDestPort.replace(':', '');
+        portCounts[p] = (portCounts[p] || 0) + 1;
+      }
+    });
+
+    // Sort and get top 5
+    const topPorts = Object.entries(portCounts).sort((a,b) => b[1] - a[1]).slice(0, 5);
+    const portLabels = topPorts.map(p => {
+      const pNum = p[0];
+      const alias = (appSettings.portAliases && appSettings.portAliases[pNum]) ? appSettings.portAliases[pNum] : '';
+      return alias ? `${alias} (${pNum})` : `Puerto ${pNum}`;
+    });
+    const portData = topPorts.map(p => p[1]);
+
+    if (!portsChartInstance) {
+      const ctxPorts = document.getElementById('portsChart').getContext('2d');
+      portsChartInstance = new Chart(ctxPorts, {
+        type: 'doughnut',
+        data: {
+          labels: portLabels.length ? portLabels : ['Sin Datos'],
+          datasets: [{
+            data: portData.length ? portData : [1],
+            backgroundColor: [
+              'rgba(239, 68, 68, 0.8)',
+              'rgba(245, 158, 11, 0.8)',
+              'rgba(16, 185, 129, 0.8)',
+              'rgba(0, 242, 254, 0.8)',
+              'rgba(127, 0, 255, 0.8)'
+            ],
+            borderColor: '#121a2c',
+            borderWidth: 2
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { position: 'right', labels: { boxWidth: 12 } }
+          }
+        }
+      });
+    } else {
+      portsChartInstance.data.labels = portLabels.length ? portLabels : ['Sin Datos'];
+      portsChartInstance.data.datasets[0].data = portData.length ? portData : [1];
+      portsChartInstance.update();
+    }
+
+    if (!activityChartInstance) {
+      const ctxAct = document.getElementById('activityChart').getContext('2d');
+      activityChartInstance = new Chart(ctxAct, {
+        type: 'bar',
+        data: {
+          labels: hoursLabels,
+          datasets: [{
+            label: 'Eventos por hora (Últimas 24h)',
+            data: hoursData,
+            backgroundColor: 'rgba(0, 242, 254, 0.5)',
+            borderColor: 'rgba(0, 242, 254, 1)',
+            borderWidth: 1,
+            borderRadius: 4
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            y: { beginAtZero: true, grid: { color: 'rgba(255, 255, 255, 0.05)' } },
+            x: { grid: { display: false }, ticks: { maxTicksLimit: 12 } }
+          },
+          plugins: {
+            legend: { display: false }
+          }
+        }
+      });
+    } else {
+      activityChartInstance.data.labels = hoursLabels;
+      activityChartInstance.data.datasets[0].data = hoursData;
+      activityChartInstance.update();
+    }
+  }
+
+  function renderLogs() {
+    const filtered = logsStore.filter(log => {
+      // Category filter
+      if (activeFilter !== 'all') {
+        if (activeFilter === 'ids') {
+          const isIds = log.severity === 'ids' || 
+                        log.severity === 'threat' || 
+                        (log.topics && (log.topics.includes('ids') || log.topics.includes('suricata'))) || 
+                        (log.vendor && log.vendor.toLowerCase().includes('suricata'));
+          if (!isIds) return false;
+        } else if (log.severity !== activeFilter) {
+          return false;
+        }
+      }
+      // Time range filter
+      if (activeTimeRange !== 'all') {
+        const logTime = new Date(log.timestamp).getTime();
+        const now = Date.now();
+        const diffMinutes = (now - logTime) / (1000 * 60);
+        if (diffMinutes > parseInt(activeTimeRange, 10)) {
+          return false;
+        }
+      }
+      // Search query filter
+      if (searchQuery.trim() !== '') {
+        const query = searchQuery.toLowerCase();
+        const fullText = `${log.timestamp} ${log.host} ${log.topics} ${log.message} ${log.raw}`.toLowerCase();
+        return fullText.includes(query);
+      }
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      logsTbody.innerHTML = `
+        <tr class="empty-row">
+          <td colspan="5">No se encontraron eventos con los filtros actuales.</td>
+        </tr>
+      `;
+      return;
+    }
+
+    const html = filtered.slice(0, 500).map((log, index) => {
+      const timeStr = formatTimestamp(log.timestamp);
+      const badgeClass = `badge-${log.severity || 'info'}`;
+      
+      let vendorBadge = '';
+      if (log.vendor === 'Suricata IDS' || log.vendor === 'Suricata') {
+        vendorBadge = '<span style="background: rgba(244, 63, 94, 0.2); color: #f43f5e; border: 1px solid rgba(244, 63, 94, 0.4); padding: 2px 6px; border-radius: 4px; font-size: 0.65rem; font-weight: bold; margin-right: 6px;">☣️ Suricata IDS</span>';
+      } else if (log.vendor === 'pfSense') {
+        vendorBadge = '<span style="background: rgba(239, 68, 68, 0.2); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.4); padding: 2px 6px; border-radius: 4px; font-size: 0.65rem; font-weight: bold; margin-right: 6px;">🔥 pfSense</span>';
+      } else {
+        vendorBadge = '<span style="background: rgba(56, 189, 248, 0.2); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4); padding: 2px 6px; border-radius: 4px; font-size: 0.65rem; font-weight: bold; margin-right: 6px;">🌐 MikroTik</span>';
+      }
+      
+      let actionPill = '';
+      const lowerMsg = (log.message || log.raw || '').toLowerCase();
+      if (lowerMsg.includes('drop') || lowerMsg.includes('reject') || lowerMsg.includes('block') || log.severity === 'firewall') {
+        actionPill = '<span class="action-pill deny">DENY</span>';
+      } else if (lowerMsg.includes('accept') || lowerMsg.includes('allow') || log.severity === 'dhcp') {
+        actionPill = '<span class="action-pill allow">ALLOW</span>';
+      }
+
+      // Store index in data attribute to fetch log details on click
+      return `
+        <tr data-index="${logsStore.indexOf(log)}">
+          <td><span style="color:#60a5fa">${timeStr}</span></td>
+          <td>${vendorBadge}<strong style="color:#38bdf8">${escapeHtml(log.host || 'MikroTik')}</strong></td>
+          <td><span style="color:#9ca3af">${escapeHtml(log.topics || 'info')}</span></td>
+          <td><span class="badge ${badgeClass}">${escapeHtml(log.severity || 'info')}</span></td>
+          <td>${actionPill}${escapeHtml(log.message || log.raw)}</td>
+        </tr>
+      `;
+    }).join('');
+
+    logsTbody.innerHTML = html;
+  }
+
+  // Event Delegation for row clicks
+  logsTbody.addEventListener('click', (e) => {
+    const tr = e.target.closest('tr');
+    if (!tr || tr.classList.contains('empty-row')) return;
+    const index = tr.getAttribute('data-index');
+    if (index !== null) {
+      openSidePanel(logsStore[index]);
+    }
+  });
+
+  function openSidePanel(log) {
+    if (!log) return;
+    
+    // Parse key-value pairs if it's a firewall log (e.g. "prerouting: in:pppoe-out out:... proto TCP (SYN), 1.2.3.4->5.6.7.8")
+    let detailsHtml = '';
+    
+    detailsHtml += `
+      <div class="sp-field">
+        <span class="sp-label">Timestamp</span>
+        <div class="sp-value highlight">${escapeHtml(log.timestamp)}</div>
+      </div>
+      <div class="sp-field">
+        <span class="sp-label">Router / Host</span>
+        <div class="sp-value">${escapeHtml(log.host)}</div>
+      </div>
+      <div class="sp-field">
+        <span class="sp-label">Severity & Topics</span>
+        <div class="sp-value">
+          <span class="badge badge-${escapeHtml(log.severity)}">${escapeHtml(log.severity)}</span>
+          <span style="margin-left:8px; color:var(--text-muted)">${escapeHtml(log.topics)}</span>
+        </div>
+      </div>
+      <div class="sp-field">
+        <span class="sp-label">Mensaje Principal</span>
+        <div class="sp-value" style="border-left: 3px solid var(--primary-cyan)">${escapeHtml(log.message)}</div>
+      </div>
+    `;
+
+    // Try to extract IP addresses
+    const ipRegex = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
+    const ips = log.message.match(ipRegex);
+    if (ips && ips.length > 0) {
+      // Create distinct IPs without duplicates and exclude typical local IPs
+      const distinctIps = [...new Set(ips)].filter(ip => !ip.startsWith('192.168.') && !ip.startsWith('10.') && !ip.match(/^172\.(1[6-9]|2[0-9]|3[0-1])\./));
+      
+      let ipsHtml = ips.join(', ');
+      
+      if (distinctIps.length > 0) {
+        ipsHtml += `<div style="margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap;">`;
+        distinctIps.forEach(ip => {
+          ipsHtml += `<a href="https://www.abuseipdb.com/check/${ip}" target="_blank" style="display:inline-block; padding: 4px 10px; background: rgba(239, 68, 68, 0.2); border: 1px solid var(--accent-red); color: #fff; border-radius: 6px; text-decoration: none; font-size: 0.75rem; font-weight: bold;">🔍 Investigar IP: ${ip}</a>`;
+        });
+        ipsHtml += `</div>`;
+      }
+
+      detailsHtml += `
+        <div class="sp-field">
+          <span class="sp-label">IPs Detectadas</span>
+          <div class="sp-value highlight">${ipsHtml}</div>
+        </div>
+      `;
+    }
+
+    detailsHtml += `
+      <div class="sp-field" style="margin-top: 10px;">
+        <span class="sp-label">Log Crudo (Raw)</span>
+        <div class="sp-value" style="font-size: 0.75rem; color: var(--text-dim)">${escapeHtml(log.raw)}</div>
+      </div>
+    `;
+
+    sidePanelBody.innerHTML = detailsHtml;
+    sidePanel.classList.add('active');
+    sidePanelOverlay.classList.add('active');
+  }
+
+  // Close Side Panel
+  function closeSidePanel() {
+    sidePanel.classList.remove('active');
+    sidePanelOverlay.classList.remove('active');
+  }
+
+  btnCloseSidePanel.addEventListener('click', closeSidePanel);
+  sidePanelOverlay.addEventListener('click', closeSidePanel);
+
+  function formatTimestamp(ts) {
+    if (!ts) return 'Unknown';
+    try {
+      const d = new Date(ts);
+      if (isNaN(d.getTime())) return ts;
+      return d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + '.' + String(d.getMilliseconds()).padStart(3, '0');
+    } catch (e) {
+      return ts;
+    }
+  }
+
+  function escapeHtml(str) {
+    if (!str) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  // Event Listeners
+  searchInput.addEventListener('input', (e) => {
+    searchQuery = e.target.value;
+    renderLogs();
+  });
+
+  const btnExecuteQuery = document.getElementById('btnExecuteQuery');
+  const siemQueryInput = document.getElementById('siemQueryInput');
+  if (btnExecuteQuery && siemQueryInput) {
+    btnExecuteQuery.addEventListener('click', () => {
+      const q = siemQueryInput.value.trim();
+      const match = q.match(/action="?([^"\s|]+)"?/i) || q.match(/search\s+([^\s|]+)/i);
+      const term = match ? match[1] : (q.includes(' ') ? q.split(' ')[0] : q);
+      if (searchInput) {
+        searchInput.value = term;
+        searchQuery = term;
+        renderLogs();
+      }
+    });
+    siemQueryInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') btnExecuteQuery.click();
+    });
+  }
+
+  timeRangeSelect.addEventListener('change', (e) => {
+    activeTimeRange = e.target.value;
+    renderLogs();
+  });
+
+  filterBadges.addEventListener('click', (e) => {
+    if (e.target.classList.contains('chip')) {
+      filterBadges.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
+      e.target.classList.add('active');
+      activeFilter = e.target.getAttribute('data-filter');
+      renderLogs();
+    }
+  });
+
+  btnToggleStream.addEventListener('click', () => {
+    isStreamPaused = !isStreamPaused;
+    const pauseIcon = btnToggleStream.querySelector('.pause-icon');
+    const playIcon = btnToggleStream.querySelector('.play-icon');
+
+    if (isStreamPaused) {
+      btnToggleStream.classList.remove('active');
+      btnToggleStream.classList.add('paused');
+      pauseIcon.style.display = 'none';
+      playIcon.style.display = 'inline';
+    } else {
+      btnToggleStream.classList.add('active');
+      btnToggleStream.classList.remove('paused');
+      pauseIcon.style.display = 'inline';
+      playIcon.style.display = 'none';
+    }
+  });
+
+  btnClearLogs.addEventListener('click', () => {
+    if (confirm('¿Seguro que deseas vaciar el búfer de logs?')) {
+      fetch('/api/logs/clear', { method: 'POST' })
+        .then(() => {
+          logsStore = [];
+          updateStats();
+          renderLogs();
+        })
+        .catch(err => console.error(err));
+    }
+  });
+
+  const btnTestAlert = document.getElementById('btnTestAlert');
+  if (btnTestAlert) {
+    btnTestAlert.addEventListener('click', () => {
+      fetch('/api/test-alert', { method: 'POST' })
+        .then(res => res.json())
+        .then(data => {
+          if (data.success && data.log) {
+            // Check if log already added via websocket to avoid duplicates
+            if (!logsStore.some(l => l.id === data.log.id)) {
+              logsStore.unshift(data.log);
+              updateStats();
+              renderLogs();
+            }
+          }
+        })
+        .catch(err => console.error(err));
+    });
+  }
+
+  // Modal handlers (Guide)
+  btnGuide.addEventListener('click', () => guideModal.classList.add('active'));
+  btnCloseModal.addEventListener('click', () => guideModal.classList.remove('active'));
+  guideModal.addEventListener('click', (e) => {
+    if (e.target === guideModal) guideModal.classList.remove('active');
+  });
+
+  btnCopyScript.addEventListener('click', () => {
+    navigator.clipboard.writeText(scriptSnippet.textContent).then(() => {
+      btnCopyScript.textContent = '¡Copiado!';
+      setTimeout(() => btnCopyScript.textContent = 'Copiar Comandos', 2000);
+    });
+  });
+
+  // Dropdown Menu Logic
+  btnMenuToggle.addEventListener('click', (e) => {
+    e.stopPropagation();
+    dropdownMenu.classList.toggle('active');
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!dropdownMenu.contains(e.target) && e.target !== btnMenuToggle) {
+      dropdownMenu.classList.remove('active');
+    }
+  });
+
+  // When clicking any item inside dropdown, close it
+  dropdownMenu.addEventListener('click', (e) => {
+    if (e.target.classList.contains('dropdown-item')) {
+      dropdownMenu.classList.remove('active');
+    }
+  });
+
+  // History Modal Elements
+  const btnHistory = document.getElementById('btnHistory');
+  const historyModal = document.getElementById('historyModal');
+  const btnCloseHistory = document.getElementById('btnCloseHistory');
+  const btnHistSearch = document.getElementById('btnHistSearch');
+  const histDateFrom = document.getElementById('histDateFrom');
+  const histDateTo = document.getElementById('histDateTo');
+  const histSearch = document.getElementById('histSearch');
+  const histLogsTbody = document.getElementById('histLogsTbody');
+
+  btnHistory.addEventListener('click', () => {
+    historyModal.classList.add('active');
+  });
+
+  btnCloseHistory.addEventListener('click', () => {
+    historyModal.classList.remove('active');
+  });
+
+  btnHistSearch.addEventListener('click', async () => {
+    const from = histDateFrom.value;
+    const to = histDateTo.value;
+    const q = histSearch.value.trim();
+
+    histLogsTbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:40px;">Buscando en la base de datos... ⏳</td></tr>';
+
+    try {
+      let url = '/api/history?';
+      if (from) url += `from=${encodeURIComponent(from)}&`;
+      if (to) url += `to=${encodeURIComponent(to)}&`;
+      if (q) url += `q=${encodeURIComponent(q)}&`;
+
+      const res = await fetch(url, {
+        headers: { 'Authorization': `Bearer ${authToken}` }
+      });
+      const data = await res.json();
+      
+      if (!data.success) {
+        throw new Error(data.error);
+      }
+
+      if (data.logs.length === 0) {
+        histLogsTbody.innerHTML = '<tr class="empty-row"><td colspan="5" style="padding:40px;">No se encontraron resultados en el histórico.</td></tr>';
+        return;
+      }
+
+      histLogsTbody.innerHTML = data.logs.map(log => {
+        const timeStr = formatTimestamp(log.timestamp);
+        const badgeClass = `badge-${log.severity || 'info'}`;
+        return `
+          <tr>
+            <td><span style="color:#60a5fa">${timeStr}</span></td>
+            <td><strong style="color:#38bdf8">${escapeHtml(log.host || 'MikroTik')}</strong></td>
+            <td><span style="color:#9ca3af">${escapeHtml(log.topics || 'info')}</span></td>
+            <td><span class="badge ${badgeClass}">${escapeHtml(log.severity || 'info')}</span></td>
+            <td>${escapeHtml(log.message || log.raw)}</td>
+          </tr>
+        `;
+      }).join('');
+    } catch (err) {
+      histLogsTbody.innerHTML = `<tr class="empty-row"><td colspan="5" style="padding:40px; color:#ef4444;">Error buscando en DB: ${err.message}</td></tr>`;
+    }
+  });
+
+  // Modal handlers (Settings & Suricata IDS Rules)
+  const selSuricataInterval = document.getElementById('selSuricataInterval');
+  const lblSuricataLastUpdate = document.getElementById('lblSuricataLastUpdate');
+  const lblSuricataNextUpdate = document.getElementById('lblSuricataNextUpdate');
+  const lblSuricataStatus = document.getElementById('lblSuricataStatus');
+  const btnTriggerSuricataUpdate = document.getElementById('btnTriggerSuricataUpdate');
+  const suricataRuleBadge = document.getElementById('suricataRuleBadge');
+  const suricataSpinner = document.getElementById('suricataSpinner');
+  const btnSuricataText = document.getElementById('btnSuricataText');
+
+  function formatTimeAgo(isoString) {
+    if (!isoString) return 'Nunca';
+    const d = new Date(isoString);
+    if (isNaN(d.getTime())) return isoString;
+    const diffMs = Date.now() - d.getTime();
+    const diffMins = Math.floor(diffMs / (1000 * 60));
+    const diffHours = Math.floor(diffMins / 60);
+    const diffDays = Math.floor(diffHours / 24);
+
+    if (diffDays > 0) return `Hace ${diffDays} día${diffDays > 1 ? 's' : ''} (${d.toLocaleDateString()})`;
+    if (diffHours > 0) return `Hace ${diffHours} hora${diffHours > 1 ? 's' : ''}`;
+    if (diffMins > 0) return `Hace ${diffMins} minuto${diffMins > 1 ? 's' : ''}`;
+    return 'Hace unos instantes';
+  }
+
+  function updateSuricataUI(statusData) {
+    if (!statusData) return;
+    if (selSuricataInterval && statusData.intervalDays !== undefined) {
+      selSuricataInterval.value = String(statusData.intervalDays);
+    }
+    if (suricataRuleBadge) {
+      const c = Number(statusData.ruleCount || 0);
+      suricataRuleBadge.textContent = c > 0 ? `${c.toLocaleString()} firmas` : 'Reglas base';
+    }
+    if (lblSuricataLastUpdate) {
+      lblSuricataLastUpdate.textContent = formatTimeAgo(statusData.lastUpdate);
+    }
+    if (lblSuricataNextUpdate) {
+      const days = Number(statusData.intervalDays !== undefined ? statusData.intervalDays : 30);
+      if (days <= 0) {
+        lblSuricataNextUpdate.textContent = 'Desactivada (Solo Manual)';
+      } else if (statusData.lastUpdate) {
+        const nextDate = new Date(new Date(statusData.lastUpdate).getTime() + (days * 24 * 3600 * 1000));
+        const remDays = Math.max(0, Math.ceil((nextDate.getTime() - Date.now()) / (1000 * 3600 * 24)));
+        lblSuricataNextUpdate.textContent = `${nextDate.toLocaleDateString()} (en ~${remDays} días)`;
+      } else {
+        lblSuricataNextUpdate.textContent = `En ${days} días`;
+      }
+    }
+    if (lblSuricataStatus && statusData.lastStatus) {
+      lblSuricataStatus.textContent = statusData.lastStatus;
+    }
+  }
+
+  function fetchSuricataRulesStatus() {
+    fetch('/api/suricata/rules-status')
+      .then(res => res.json())
+      .then(data => {
+        if (data.success) {
+          updateSuricataUI(data);
+        }
+      })
+      .catch(e => console.warn('No se pudo obtener estado de Suricata:', e));
+  }
+
+  // Carga inicial del estado de reglas
+  fetchSuricataRulesStatus();
+
+  btnSettings.addEventListener('click', () => {
+    fetch('/api/settings', {
+      headers: { 'Authorization': `Bearer ${authToken}` }
+    })
+      .then(res => res.json())
+      .then(data => {
+        if (data.success && data.settings) {
+          chkEnableRotation.checked = data.settings.enableRotation;
+          timeRotation.value = data.settings.rotationTime || "23:59";
+          if (selSuricataInterval) {
+            selSuricataInterval.value = String(data.settings.suricataUpdateIntervalDays !== undefined ? data.settings.suricataUpdateIntervalDays : 30);
+          }
+        }
+        fetchSuricataRulesStatus();
+        settingsModal.classList.add('active');
+      })
+      .catch(err => console.error('Error fetching settings', err));
+  });
+
+  btnCloseSettings.addEventListener('click', () => settingsModal.classList.remove('active'));
+  settingsModal.addEventListener('click', (e) => {
+    if (e.target === settingsModal) settingsModal.classList.remove('active');
+  });
+
+  btnSaveSettings.addEventListener('click', () => {
+    const newSettings = {
+      enableRotation: chkEnableRotation.checked,
+      rotationTime: timeRotation.value,
+      suricataUpdateIntervalDays: selSuricataInterval ? Number(selSuricataInterval.value) : 30
+    };
+
+    btnSaveSettings.textContent = 'Guardando...';
+    
+    fetch('/api/settings', {
+      method: 'POST',
+      headers: { 
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${authToken}`
+      },
+      body: JSON.stringify(newSettings)
+    })
+    .then(res => res.json())
+    .then(data => {
+      if (data.success) {
+        appSettings = data.settings;
+        btnSaveSettings.textContent = '¡Guardado!';
+        fetchSuricataRulesStatus();
+        setTimeout(() => {
+          btnSaveSettings.textContent = 'Guardar Ajustes';
+          settingsModal.classList.remove('active');
+        }, 1000);
+      } else {
+        btnSaveSettings.textContent = 'Error al guardar';
+        setTimeout(() => btnSaveSettings.textContent = 'Guardar Ajustes', 2000);
+      }
+    })
+    .catch(err => {
+      console.error('Error saving settings', err);
+      btnSaveSettings.textContent = 'Error al guardar';
+      setTimeout(() => btnSaveSettings.textContent = 'Guardar Ajustes', 2000);
+    });
+  });
+
+  if (btnTriggerSuricataUpdate) {
+    btnTriggerSuricataUpdate.addEventListener('click', () => {
+      btnTriggerSuricataUpdate.disabled = true;
+      btnTriggerSuricataUpdate.style.opacity = '0.7';
+      if (suricataSpinner) suricataSpinner.style.display = 'inline-block';
+      if (btnSuricataText) btnSuricataText.textContent = 'Actualizando firmas (15-30s)...';
+      if (lblSuricataStatus) lblSuricataStatus.textContent = 'Conectando con contenedor Suricata IDS y descargando firmas ET Open...';
+
+      fetch('/api/suricata/update-rules', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${authToken}`
+        }
+      })
+      .then(res => res.json())
+      .then(data => {
+        if (data.success) {
+          if (btnSuricataText) btnSuricataText.textContent = '✅ ¡Firmas actualizadas!';
+          fetchSuricataRulesStatus();
+          setTimeout(() => {
+            btnTriggerSuricataUpdate.disabled = false;
+            btnTriggerSuricataUpdate.style.opacity = '1';
+            if (suricataSpinner) suricataSpinner.style.display = 'none';
+            if (btnSuricataText) btnSuricataText.textContent = '🔄 Actualizar Firmas Ahora';
+          }, 3000);
+        } else {
+          if (btnSuricataText) btnSuricataText.textContent = '❌ Error al actualizar';
+          if (lblSuricataStatus) lblSuricataStatus.textContent = data.error || 'Error ejecutando suricata-update';
+          setTimeout(() => {
+            btnTriggerSuricataUpdate.disabled = false;
+            btnTriggerSuricataUpdate.style.opacity = '1';
+            if (suricataSpinner) suricataSpinner.style.display = 'none';
+            if (btnSuricataText) btnSuricataText.textContent = '🔄 Actualizar Firmas Ahora';
+          }, 3500);
+        }
+      })
+      .catch(err => {
+        if (btnSuricataText) btnSuricataText.textContent = '❌ Error de conexión';
+        if (lblSuricataStatus) lblSuricataStatus.textContent = err.message;
+        setTimeout(() => {
+          btnTriggerSuricataUpdate.disabled = false;
+          btnTriggerSuricataUpdate.style.opacity = '1';
+          if (suricataSpinner) suricataSpinner.style.display = 'none';
+          if (btnSuricataText) btnSuricataText.textContent = '🔄 Actualizar Firmas Ahora';
+        }, 3500);
+      });
+    });
+  }
+
+  // Modal handlers (Alias Puertos)
+  function renderAliasTable() {
+    aliasTbody.innerHTML = '';
+    for (const [port, name] of Object.entries(currentAliases)) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td><span class="badge badge-info">${port}</span></td>
+        <td>${escapeHtml(name)}</td>
+        <td><button class="btn btn-danger" style="padding: 4px 8px; font-size: 0.75rem;" onclick="deleteAlias('${port}')">Borrar</button></td>
+      `;
+      aliasTbody.appendChild(tr);
+    }
+  }
+
+  window.deleteAlias = (port) => {
+    delete currentAliases[port];
+    renderAliasTable();
+  };
+
+  if(btnAlias) btnAlias.addEventListener('click', () => {
+    currentAliases = { ...(appSettings.portAliases || {}) };
+    renderAliasTable();
+    aliasModal.classList.add('active');
+  });
+
+  if(btnCloseAliasModal) btnCloseAliasModal.addEventListener('click', () => aliasModal.classList.remove('active'));
+  if(btnCancelAlias) btnCancelAlias.addEventListener('click', () => aliasModal.classList.remove('active'));
+  
+  if(btnAddAlias) btnAddAlias.addEventListener('click', () => {
+    const p = newAliasPort.value.trim();
+    const n = newAliasName.value.trim();
+    if (p && n) {
+      currentAliases[p] = n;
+      newAliasPort.value = '';
+      newAliasName.value = '';
+      renderAliasTable();
+    }
+  });
+
+  if(btnSaveAlias) btnSaveAlias.addEventListener('click', () => {
+    appSettings.portAliases = currentAliases;
+    btnSaveAlias.textContent = 'Guardando...';
+    
+    fetch('/api/settings', {
+      method: 'POST',
+      headers: { 
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${authToken}`
+      },
+      body: JSON.stringify(appSettings)
+    })
+    .then(res => res.json())
+    .then(data => {
+      if (data.success) {
+        appSettings = data.settings;
+        btnSaveAlias.textContent = '¡Guardado!';
+        updateCharts(); // Refresh chart labels
+        setTimeout(() => {
+          btnSaveAlias.textContent = 'Guardar Cambios';
+          aliasModal.classList.remove('active');
+        }, 1000);
+      } else {
+        btnSaveAlias.textContent = 'Error';
+        setTimeout(() => btnSaveAlias.textContent = 'Guardar Cambios', 2000);
+      }
+    });
+  });
+
+  // Export to CSV Feature
+  btnExportCsv.addEventListener('click', () => {
+    if (logsStore.length === 0) return;
+    
+    // Create CSV header
+    let csv = 'Fecha/Hora,Host,Categoría,Severidad,Mensaje\n';
+    
+    // Add all stored logs
+    logsStore.forEach(log => {
+      const msg = (log.message || '').replace(/"/g, '""'); // Escape double quotes
+      csv += `"${log.timestamp}","${log.host}","${log.topics}","${log.severity}","${msg}"\n`;
+    });
+    
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `mikrotik-logs-${new Date().toISOString().split('T')[0]}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  });
+
+  // SOC Fullscreen Mode
+  btnSocMode.addEventListener('click', () => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch(err => {
+        console.error(`Error attempting to enable fullscreen: ${err.message}`);
+      });
+    } else {
+      document.exitFullscreen();
+    }
+  });
+
+  // Desktop Notifications & Sounds
+  let alertsEnabled = false;
+  let audioCtx = null;
+
+  function initAudio() {
+    if (!audioCtx) {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume();
+    }
+  }
+
+  function playBeep(frequency, duration) {
+    if (!audioCtx) return;
+    const oscillator = audioCtx.createOscillator();
+    const gainNode = audioCtx.createGain();
+    
+    oscillator.type = 'sine';
+    oscillator.frequency.value = frequency;
+    
+    gainNode.gain.setValueAtTime(0.1, audioCtx.currentTime); 
+    gainNode.gain.exponentialRampToValueAtTime(0.00001, audioCtx.currentTime + duration / 1000);
+    
+    oscillator.connect(gainNode);
+    gainNode.connect(audioCtx.destination);
+    
+    oscillator.start();
+    oscillator.stop(audioCtx.currentTime + duration / 1000);
+  }
+
+  function triggerAlert(log) {
+    if (!alertsEnabled) return;
+    
+    // Play dual beep sound
+    playBeep(600, 300);
+    setTimeout(() => playBeep(800, 400), 150);
+
+    // Show Notification
+    if (Notification.permission === 'granted') {
+      new Notification(`Alerta MikroTik: ${log.severity.toUpperCase()}`, {
+        body: log.message,
+        icon: 'https://img.icons8.com/color/48/000000/error--v1.png' // Generic icon
+      });
+    }
+  }
+
+  function enableAlerts() {
+    initAudio();
+    alertsEnabled = true;
+    btnToggleAlerts.classList.add('text-danger');
+    btnToggleAlerts.innerHTML = '🔔 Alertas Activadas (Click para silenciar)';
+    playBeep(800, 100); // Test beep
+  }
+
+  btnToggleAlerts.addEventListener('click', () => {
+    if (!alertsEnabled) {
+      if (typeof Notification !== 'undefined') {
+        if (Notification.permission === 'granted') {
+          enableAlerts();
+        } else if (Notification.permission !== 'denied') {
+          Notification.requestPermission().then(permission => {
+            if (permission === 'granted') enableAlerts();
+          });
+        } else {
+          alert('Las notificaciones están bloqueadas en tu navegador. Por favor, dales permiso desde el candado en la barra de direcciones.');
+        }
+      } else {
+        // Fallback for browsers without notification support
+        enableAlerts();
+      }
+    } else {
+      alertsEnabled = false;
+      btnToggleAlerts.classList.remove('text-danger');
+      btnToggleAlerts.innerHTML = '🔕 Activar Alertas de Sonido';
+    }
+  });
+});
+
