@@ -22,12 +22,33 @@ const MONGO_URL = process.env.MONGO_URL || 'mongodb://DB:27017/cve_radar';
 
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 
+// Cabeceras de seguridad HTTP
+app.use((req, res, next) => {
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-XSS-Protection', '1; mode=block');
+  next();
+});
+
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
 app.use(express.static(path.join(__dirname, 'public'), {
   maxAge: '5m',
   etag: true
 }));
+
+// Standardized Healthcheck Endpoint
+app.get('/api/health', (req, res) => {
+  res.json({
+    status: 'ok',
+    service: 'jrdb-cve-radar',
+    uptime: Math.floor(process.uptime()),
+    totalCves: inMemoryCves.length,
+    lastSyncTime: lastSyncTime ? new Date(lastSyncTime).toISOString() : null,
+    timestamp: new Date().toISOString()
+  });
+});
 
 // -----------------------------------------------------------------------------
 // DEFAULT MONITORED STACK (TU INFRAESTRUCTURA LOCAL)
@@ -953,6 +974,13 @@ app.post('/api/watchlist/reset', async (req, res) => {
 });
 
 app.post('/api/sync', async (req, res) => {
+  if (isSyncing) {
+    return res.json({ success: true, message: 'La sincronización ya está en curso.' });
+  }
+  const now = Date.now();
+  if (lastSyncTime && (now - new Date(lastSyncTime).getTime() < 30000)) {
+    return res.json({ success: true, message: 'El catálogo ya está actualizado recientemente (cooldown de 30s activo).' });
+  }
   syncFeeds().catch(console.error);
   res.json({ success: true, message: 'Sincronización de vulnerabilidades iniciada en segundo plano.' });
 });

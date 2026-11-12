@@ -961,198 +961,6 @@ body {
 .text-indigo { color: var(--indigo); }
 .text-right { text-align: right; }
 
-/* ========================================================================= */
-/* ULTRA RESPONSIVE DESIGN FOR ALL SCREENS (MOBILE, TABLET, DESKTOP, 4K/TV)   */
-/* ========================================================================= */
-
-/* Grandes pantallas y 4K TVs */
-@media (min-width: 1600px) {
-  .main-content {
-    max-width: 1720px;
-    margin: 0 auto;
-    padding: 30px;
-  }
-  .metrics-grid {
-    grid-template-columns: repeat(5, 1fr);
-    gap: 20px;
-  }
-  .apps-grid {
-    grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
-    gap: 20px;
-  }
-}
-
-/* Portátiles y escritorios medios */
-@media (max-width: 1200px) {
-  .metrics-grid {
-    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  }
-  .apps-grid {
-    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  }
-}
-
-/* Tablets e iPads */
-@media (max-width: 992px) {
-  .navbar {
-    padding: 12px 18px;
-    gap: 14px;
-  }
-  .main-content {
-    padding: 16px;
-  }
-  .metrics-grid {
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-    gap: 12px;
-  }
-  .section-card {
-    padding: 16px;
-  }
-  .modal-lg {
-    max-width: 95vw;
-    height: 80vh;
-  }
-}
-
-/* Teléfonos y pantallas móviles estándar */
-@media (max-width: 768px) {
-  .navbar {
-    flex-direction: column;
-    align-items: stretch;
-    padding: 12px;
-    gap: 12px;
-  }
-  .brand {
-    justify-content: flex-start;
-  }
-  .brand-text h1 {
-    font-size: 1.15rem;
-  }
-  .brand-text .subtitle {
-    font-size: 0.7rem;
-  }
-  .header-center {
-    justify-content: center;
-    width: 100%;
-  }
-  .target-switcher {
-    width: 100%;
-    display: flex;
-  }
-  .btn-target {
-    flex: 1;
-    text-align: center;
-    justify-content: center;
-  }
-  .header-actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-  }
-  .rate-selector {
-    order: 2;
-  }
-  .refresh-badge {
-    order: 1;
-    font-size: 0.7rem;
-    padding: 4px 8px;
-  }
-  .hide-mobile {
-    display: none !important;
-  }
-  .metrics-grid {
-    grid-template-columns: 1fr 1fr;
-    gap: 10px;
-  }
-  .metric-card {
-    padding: 12px;
-  }
-  .metric-value {
-    font-size: 1.35rem;
-  }
-  .sparkline-canvas {
-    width: 100% !important;
-    height: 28px !important;
-  }
-  .apps-grid {
-    grid-template-columns: 1fr;
-    gap: 12px;
-  }
-  .section-header {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 10px;
-  }
-  .search-input-wrap {
-    width: 100%;
-  }
-  .search-input-wrap input {
-    width: 100%;
-  }
-  .table-container {
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    margin: 0 -16px;
-    padding: 0 16px;
-    border-radius: 0;
-  }
-  .data-table {
-    min-width: 720px;
-  }
-  .modal-card {
-    width: 96vw;
-    margin: 8px;
-    border-radius: 14px;
-    max-height: 92vh;
-  }
-  .modal-body {
-    padding: 14px;
-  }
-  .form-row {
-    grid-template-columns: 1fr;
-    gap: 10px;
-  }
-  .watchdog-bar {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 8px;
-  }
-  .watchdog-items {
-    overflow-x: auto;
-    padding-bottom: 4px;
-  }
-}
-
-/* Móviles pequeños (< 480px) */
-@media (max-width: 480px) {
-  .metrics-grid {
-    grid-template-columns: 1fr;
-  }
-  .brand-text .subtitle {
-    display: none;
-  }
-  .rate-selector button {
-    padding: 4px 6px;
-    font-size: 0.65rem;
-  }
-  .btn {
-    padding: 8px 12px;
-    font-size: 0.78rem;
-  }
-  .modal-header {
-    padding: 12px 14px;
-  }
-  .modal-title {
-    font-size: 0.9rem;
-  }
-  .terminal-screen {
-    font-size: 0.72rem;
-  }
-}
-
 /* ------------------------------------------------------------------------- */
 /* NETWORK WATCHDOG BAR STYLES                                               */
 /* ------------------------------------------------------------------------- */
@@ -1958,4 +1766,260 @@ body.role-reader button[onclick*="stopContainer"] {
   color: #fff;
   font-size: 0.8rem;
   width: 220px;
+}
+
+/* ========================================================================= */
+/* ULTRA RESPONSIVE DESIGN FOR ALL SCREENS (MOBILE, TABLET, DESKTOP, 4K/TV)   */
+/* ========================================================================= */
+
+/* 1. Grandes pantallas y 4K TVs (>= 1600px) */
+@media (min-width: 1600px) {
+  .main-content {
+    max-width: 1720px;
+    margin: 0 auto;
+    padding: 30px;
+  }
+  .metrics-grid {
+    grid-template-columns: repeat(5, 1fr);
+    gap: 20px;
+  }
+  .apps-grid {
+    grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+    gap: 20px;
+  }
+}
+
+/* 2. Portátiles y escritorios medios (<= 1200px) */
+@media (max-width: 1200px) {
+  .metrics-grid {
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  }
+  .apps-grid {
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  }
+}
+
+/* 3. Tablets e iPads (<= 992px) */
+@media (max-width: 992px) {
+  .navbar {
+    padding: 12px 18px;
+    gap: 14px;
+  }
+  .main-content {
+    padding: 16px;
+  }
+  .metrics-grid {
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 12px;
+  }
+  .section-card {
+    padding: 16px;
+  }
+  .modal-lg {
+    max-width: 95vw;
+    height: 82vh;
+  }
+  .ports-grid {
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  }
+}
+
+/* 4. Teléfonos y pantallas móviles estándar (<= 768px) */
+@media (max-width: 768px) {
+  .navbar {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 12px;
+    gap: 12px;
+  }
+  .brand {
+    justify-content: flex-start;
+  }
+  .brand-text h1 {
+    font-size: 1.15rem;
+  }
+  .brand-text .subtitle {
+    font-size: 0.7rem;
+  }
+  .header-center {
+    justify-content: center;
+    width: 100%;
+  }
+  .target-switcher {
+    width: 100%;
+    display: flex;
+  }
+  .btn-target {
+    flex: 1;
+    text-align: center;
+    justify-content: center;
+    font-size: 0.75rem;
+  }
+  .header-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+  }
+  .rate-selector {
+    order: 2;
+  }
+  .refresh-badge {
+    order: 1;
+    font-size: 0.7rem;
+    padding: 4px 8px;
+  }
+  .hide-mobile {
+    display: none !important;
+  }
+  .metrics-grid {
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .metric-card {
+    padding: 12px;
+  }
+  .metric-value {
+    font-size: 1.35rem;
+  }
+  .sparkline-canvas {
+    width: 100% !important;
+    height: 28px !important;
+  }
+  .apps-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .section-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .search-input-wrap {
+    width: 100%;
+  }
+  .search-input-wrap input {
+    width: 100%;
+  }
+  .table-container {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    width: 100%;
+    border-radius: 10px;
+    margin-bottom: 12px;
+  }
+  .data-table {
+    min-width: 680px;
+  }
+  .data-table th, .data-table td {
+    padding: 10px 12px;
+    font-size: 0.75rem;
+  }
+  .modal-card {
+    width: 96vw;
+    margin: 8px;
+    border-radius: 14px;
+    max-height: 92vh;
+  }
+  .modal-body {
+    padding: 14px;
+  }
+  .form-row {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .watchdog-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .watchdog-items {
+    overflow-x: auto;
+    padding-bottom: 4px;
+    flex-wrap: nowrap;
+    -webkit-overflow-scrolling: touch;
+  }
+  .backup-top-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .backup-item-card {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .table-search {
+    width: 100%;
+  }
+  .table-search input {
+    width: 100%;
+  }
+}
+
+/* 5. Móviles pequeños (<= 480px) */
+@media (max-width: 480px) {
+  .main-content {
+    padding: 10px;
+  }
+  .metrics-grid {
+    grid-template-columns: 1fr;
+  }
+  .brand-text .subtitle {
+    display: none;
+  }
+  .rate-selector button {
+    padding: 4px 6px;
+    font-size: 0.65rem;
+  }
+  .btn {
+    padding: 8px 12px;
+    font-size: 0.78rem;
+  }
+  .modal-header {
+    padding: 12px 14px;
+  }
+  .modal-title {
+    font-size: 0.9rem;
+  }
+  .terminal-screen {
+    font-size: 0.72rem;
+    height: 280px;
+  }
+  .shell-shortcuts {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    padding-bottom: 4px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .shell-chip {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .login-card {
+    padding: 24px 18px;
+    max-width: calc(100vw - 24px);
+    margin: 12px auto;
+  }
+  .ports-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 6. Extra pequeños (<= 360px) */
+@media (max-width: 360px) {
+  .navbar {
+    padding: 8px;
+  }
+  .brand-icon {
+    width: 28px;
+    height: 28px;
+    font-size: 0.9rem;
+  }
+  .btn-user-badge {
+    padding: 4px 8px;
+    font-size: 0.7rem;
+  }
 }

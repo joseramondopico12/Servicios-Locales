@@ -2,7 +2,8 @@ FROM node:18-alpine
 
 WORKDIR /app
 
-COPY package.json ./
+COPY package*.json ./
+RUN apk add --no-cache tzdata
 RUN npm install --omit=dev --silent
 
 COPY . .

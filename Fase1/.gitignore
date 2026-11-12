@@ -8,6 +8,18 @@
 *.env
 !.env.example
 
+# Certificados criptográficos, claves privadas y secretos (Regla DevOps & Infraestructura)
+*.pfx
+*.key
+*.pem
+*.crt
+*.cer
+*.pub
+*.p12
+*.csr
+certs/
+certificates/
+
 # Dependencias de paquetes Node.js
 node_modules/
 package-lock.json

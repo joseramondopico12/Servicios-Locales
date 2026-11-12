@@ -42,7 +42,7 @@ app.use((req, res, next) => {
 });
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname, 'public'), {
   maxAge: '15m',
   etag: true
@@ -1064,117 +1064,15 @@ function probeLatency(host, port = 80, timeout = 1200) {
 }
 
 // -----------------------------------------------------------------------------
-// AUTHENTICATION & USER MANAGEMENT API
+// STANDARDIZED SERVICE HEALTHCHECK (DevOps Standard)
 // -----------------------------------------------------------------------------
-app.post('/api/auth/login', async (req, res) => {
-  const username = (req.body.username || '').trim().toLowerCase();
-  const password = String(req.body.password || '');
-  if (!username || !password) {
-    return res.status(400).json({ success: false, error: 'Por favor, introduce usuario y contraseña.' });
-  }
-
-  const user = await findUserByUsername(username);
-  if (!user || user.password_hash !== hashPassword(password)) {
-    return res.status(401).json({ success: false, error: 'Usuario o contraseña incorrectos.' });
-  }
-
-  const token = generateToken(user);
+app.get('/api/health', (req, res) => {
   res.json({
-    success: true,
-    token,
-    user: {
-      username: user.username,
-      role: user.role || 'reader'
-    }
+    status: 'ok',
+    service: 'jrdb-central-dashboard',
+    uptime: Math.floor(process.uptime()),
+    timestamp: new Date().toISOString()
   });
-});
-
-app.get('/api/auth/me', (req, res) => {
-  const user = extractUserFromReq(req);
-  if (!user) {
-    return res.json({ success: false, authenticated: false });
-  }
-  res.json({
-    success: true,
-    authenticated: true,
-    user: {
-      username: user.username,
-      role: user.role
-    }
-  });
-});
-
-app.post('/api/auth/change-password', requireAuth, async (req, res) => {
-  const currentPassword = String(req.body.currentPassword || '');
-  const newPassword = String(req.body.newPassword || '');
-
-  if (!newPassword || newPassword.length < 4) {
-    return res.status(400).json({ success: false, error: 'La nueva contraseña debe tener al menos 4 caracteres.' });
-  }
-
-  const user = await findUserByUsername(req.user.username);
-  if (!user || user.password_hash !== hashPassword(currentPassword)) {
-    return res.status(400).json({ success: false, error: 'La contraseña actual no es correcta.' });
-  }
-
-  user.password_hash = hashPassword(newPassword);
-  await saveUser(user);
-  res.json({ success: true, message: 'Contraseña actualizada con éxito.' });
-});
-
-app.get('/api/auth/users', requireAdmin, async (req, res) => {
-  try {
-    const list = await getUsersList();
-    res.json({ success: true, users: list });
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-app.post('/api/auth/users', requireAdmin, async (req, res) => {
-  const username = (req.body.username || '').trim().toLowerCase();
-  const password = String(req.body.password || '');
-  const role = (req.body.role === 'admin') ? 'admin' : 'reader';
-
-  if (!username || username.length < 3) {
-    return res.status(400).json({ success: false, error: 'El nombre de usuario debe tener al menos 3 caracteres.' });
-  }
-  if (!password || password.length < 4) {
-    return res.status(400).json({ success: false, error: 'La contraseña debe tener al menos 4 caracteres.' });
-  }
-
-  const existing = await findUserByUsername(username);
-  if (existing) {
-    return res.status(400).json({ success: false, error: `El usuario '${username}' ya existe.` });
-  }
-
-  const newUser = {
-    username,
-    password_hash: hashPassword(password),
-    role,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString()
-  };
-
-  await saveUser(newUser);
-  res.json({ success: true, message: `Usuario '${username}' (${role}) creado exitosamente.` });
-});
-
-app.delete('/api/auth/users/:username', requireAdmin, async (req, res) => {
-  const targetUser = String(req.params.username || '').toLowerCase().trim();
-  if (targetUser === req.user.username.toLowerCase()) {
-    return res.status(400).json({ success: false, error: 'No puedes eliminar tu propia cuenta en sesión.' });
-  }
-
-  const allUsers = await getUsersList();
-  const admins = allUsers.filter(u => u.role === 'admin');
-  const targetIsAdmin = allUsers.find(u => u.username.toLowerCase() === targetUser)?.role === 'admin';
-  if (targetIsAdmin && admins.length <= 1) {
-    return res.status(400).json({ success: false, error: 'No se puede eliminar el único administrador restante.' });
-  }
-
-  await deleteUserByUsername(targetUser);
-  res.json({ success: true, message: `Usuario '${targetUser}' eliminado.` });
 });
 
 // -----------------------------------------------------------------------------
@@ -1348,6 +1246,9 @@ app.post('/api/network/probe', requireAuth, async (req, res) => {
 // Container Exec / Web Shell
 app.post(['/api/docker/containers/:id/exec', '/api/containers/:id/exec'], requireAdmin, async (req, res) => {
   const cId = req.params.id;
+  if (!/^[a-zA-Z0-9_\-\.]+$/.test(cId)) {
+    return res.status(400).json({ success: false, error: 'Identificador de contenedor inválido' });
+  }
   const cmd = (req.body.cmd || '').trim();
   if (!cmd) return res.status(400).json({ success: false, error: 'Comando no proporcionado' });
 
@@ -1362,13 +1263,16 @@ app.post(['/api/docker/containers/:id/exec', '/api/containers/:id/exec'], requir
 // Container Logs Endpoint
 app.get(['/api/docker/containers/:id/logs', '/api/containers/:id/logs'], requireAuth, (req, res) => {
   const cId = req.params.id;
-  const tail = req.query.tail || 150;
+  if (!/^[a-zA-Z0-9_\-\.]+$/.test(cId)) {
+    return res.status(400).json({ success: false, error: 'Identificador de contenedor inválido' });
+  }
+  const tail = Math.min(Math.max(parseInt(req.query.tail, 10) || 150, 1), 2000);
   const isWindows = process.platform === 'win32';
 
   if (!isWindows && fs.existsSync('/var/run/docker.sock')) {
     const options = {
       socketPath: '/var/run/docker.sock',
-      path: `/containers/${cId}/logs?stdout=1&stderr=1&tail=${tail}&timestamps=1`,
+      path: `/containers/${encodeURIComponent(cId)}/logs?stdout=1&stderr=1&tail=${tail}&timestamps=1`,
       method: 'GET',
       headers: { 'Host': 'docker' },
       timeout: 10000
@@ -1407,12 +1311,15 @@ app.get(['/api/docker/containers/:id/logs', '/api/containers/:id/logs'], require
 // Container Restart Endpoint
 app.post(['/api/docker/containers/:id/restart', '/api/containers/:id/restart'], requireAdmin, (req, res) => {
   const cId = req.params.id;
+  if (!/^[a-zA-Z0-9_\-\.]+$/.test(cId)) {
+    return res.status(400).json({ success: false, error: 'Identificador de contenedor inválido' });
+  }
   const isWindows = process.platform === 'win32';
 
   if (!isWindows && fs.existsSync('/var/run/docker.sock')) {
     const options = {
       socketPath: '/var/run/docker.sock',
-      path: `/containers/${cId}/restart?t=5`,
+      path: `/containers/${encodeURIComponent(cId)}/restart?t=5`,
       method: 'POST',
       headers: { 'Host': 'docker' },
       timeout: 15000
@@ -1434,12 +1341,15 @@ app.post(['/api/docker/containers/:id/restart', '/api/containers/:id/restart'], 
 // Container Start Endpoint
 app.post(['/api/docker/containers/:id/start', '/api/containers/:id/start'], requireAdmin, (req, res) => {
   const cId = req.params.id;
+  if (!/^[a-zA-Z0-9_\-\.]+$/.test(cId)) {
+    return res.status(400).json({ success: false, error: 'Identificador de contenedor inválido' });
+  }
   const isWindows = process.platform === 'win32';
 
   if (!isWindows && fs.existsSync('/var/run/docker.sock')) {
     const options = {
       socketPath: '/var/run/docker.sock',
-      path: `/containers/${cId}/start`,
+      path: `/containers/${encodeURIComponent(cId)}/start`,
       method: 'POST',
       headers: { 'Host': 'docker' },
       timeout: 15000
@@ -1461,12 +1371,15 @@ app.post(['/api/docker/containers/:id/start', '/api/containers/:id/start'], requ
 // Container Stop Endpoint
 app.post(['/api/docker/containers/:id/stop', '/api/containers/:id/stop'], requireAdmin, (req, res) => {
   const cId = req.params.id;
+  if (!/^[a-zA-Z0-9_\-\.]+$/.test(cId)) {
+    return res.status(400).json({ success: false, error: 'Identificador de contenedor inválido' });
+  }
   const isWindows = process.platform === 'win32';
 
   if (!isWindows && fs.existsSync('/var/run/docker.sock')) {
     const options = {
       socketPath: '/var/run/docker.sock',
-      path: `/containers/${cId}/stop?t=5`,
+      path: `/containers/${encodeURIComponent(cId)}/stop?t=5`,
       method: 'POST',
       headers: { 'Host': 'docker' },
       timeout: 15000
@@ -1562,6 +1475,9 @@ app.post('/api/database/backup', requireAdmin, async (req, res) => {
 
 app.get('/api/database/backups/:filename', requireAdmin, (req, res) => {
   const file = path.basename(req.params.filename);
+  if (!/^[a-zA-Z0-9_\-\.]+$/.test(file)) {
+    return res.status(400).json({ success: false, error: 'Nombre de archivo inválido' });
+  }
   const filePath = path.join(BACKUPS_DIR, file);
   if (!fs.existsSync(filePath)) {
     return res.status(404).json({ success: false, error: 'Archivo de backup no encontrado' });
@@ -1571,6 +1487,9 @@ app.get('/api/database/backups/:filename', requireAdmin, (req, res) => {
 
 app.delete('/api/database/backups/:filename', requireAdmin, (req, res) => {
   const file = path.basename(req.params.filename);
+  if (!/^[a-zA-Z0-9_\-\.]+$/.test(file)) {
+    return res.status(400).json({ success: false, error: 'Nombre de archivo inválido' });
+  }
   const filePath = path.join(BACKUPS_DIR, file);
   if (!fs.existsSync(filePath)) {
     return res.status(404).json({ success: false, error: 'Archivo no encontrado' });

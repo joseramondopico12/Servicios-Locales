@@ -198,11 +198,31 @@ function hexToHsv(hex) {
 }
 
 // -----------------------------------------------------------------------------
-// MIDDLEWARES
+// MIDDLEWARES & CABECERAS DE SEGURIDAD HTTP
 // -----------------------------------------------------------------------------
+app.use((req, res, next) => {
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-XSS-Protection', '1; mode=block');
+  next();
+});
+
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
+
+// Standardized Healthcheck Endpoint
+app.get('/api/health', (req, res) => {
+  res.json({
+    status: 'ok',
+    service: 'domo-hub',
+    uptime: Math.floor(process.uptime()),
+    devicesCount: devices.length,
+    credentialsConfigured: Boolean(appConfig.tapoEmail && appConfig.tapoPassword),
+    timestamp: new Date().toISOString()
+  });
+});
 
 // -----------------------------------------------------------------------------
 // ENDPOINTS DE CONFIGURACIÓN Y ESTADO GENERAL

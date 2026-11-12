@@ -37,19 +37,72 @@ MongoClient.connect(MONGO_URL, { useNewUrlParser: true, useUnifiedTopology: true
     console.error('❌ MongoDB Connection Error:', err.message);
   });
 
+// Cabeceras de seguridad HTTP
+app.use((req, res, next) => {
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-XSS-Protection', '1; mode=block');
+  next();
+});
+
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
+// Standardized Healthcheck Endpoint
+app.get('/api/health', (req, res) => {
+  res.json({
+    status: 'ok',
+    service: 'jrdb_omnivision_ui',
+    uptime: Math.floor(process.uptime()),
+    timestamp: new Date().toISOString()
+  });
+});
+
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'omnivision2026';
-const activeTokens = new Set();
+const activeTokens = new Map(); // token -> expiresAt (TTL 24h)
+const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+
+// Rate limiting para prevención de ataques de fuerza bruta en login
+const loginAttemptsMap = new Map();
+const MAX_LOGIN_ATTEMPTS = 5;
+const LOCKOUT_MS = 60 * 1000;
+
+function checkLoginRateLimit(ip) {
+  const now = Date.now();
+  const record = loginAttemptsMap.get(ip);
+  if (!record) return { allowed: true };
+  if (record.lockedUntil && now < record.lockedUntil) {
+    const remaining = Math.ceil((record.lockedUntil - now) / 1000);
+    return { allowed: false, error: `Demasiados intentos fallidos. Bloqueado temporalmente. Inténtalo en ${remaining}s.` };
+  }
+  if (record.lockedUntil && now >= record.lockedUntil) {
+    loginAttemptsMap.delete(ip);
+    return { allowed: true };
+  }
+  if (now - record.firstAttempt > LOCKOUT_MS) {
+    loginAttemptsMap.delete(ip);
+    return { allowed: true };
+  }
+  return { allowed: true };
+}
+
+function recordFailedLogin(ip) {
+  const now = Date.now();
+  const record = loginAttemptsMap.get(ip) || { count: 0, firstAttempt: now, lockedUntil: null };
+  record.count += 1;
+  if (record.count >= MAX_LOGIN_ATTEMPTS) {
+    record.lockedUntil = now + LOCKOUT_MS;
+  }
+  loginAttemptsMap.set(ip, record);
+}
 
 function verifyAdminPassword(inputPassword) {
   if (typeof inputPassword !== 'string') return false;
   const inputBuffer = Buffer.from(inputPassword, 'utf8');
   const adminBuffer = Buffer.from(ADMIN_PASSWORD, 'utf8');
   if (inputBuffer.length !== adminBuffer.length) {
-    // Proteger contra timing attacks realizando una comparación dummy con longitud idéntica
     crypto.timingSafeEqual(inputBuffer, inputBuffer);
     return false;
   }
@@ -58,17 +111,57 @@ function verifyAdminPassword(inputPassword) {
 
 function isValidToken(token) {
   if (!token || typeof token !== 'string') return false;
-  return activeTokens.has(token) || token === ADMIN_PASSWORD;
+  const expiresAt = activeTokens.get(token);
+  if (!expiresAt) return false;
+  if (Date.now() > expiresAt) {
+    activeTokens.delete(token);
+    return false;
+  }
+  return true;
 }
 
-// Login Endpoint
+function requireAdminAuth(req, res, next) {
+  let token = null;
+  const authHeader = req.headers['authorization'];
+  if (authHeader) {
+    token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader.trim();
+  } else if (req.headers['x-auth-token']) {
+    token = String(req.headers['x-auth-token']).trim();
+  } else if (req.query && req.query.token) {
+    token = String(req.query.token).trim();
+  }
+
+  if (!isValidToken(token)) {
+    return res.status(401).json({ success: false, error: 'Autenticación requerida para realizar esta acción' });
+  }
+  next();
+}
+
+// Login Endpoint protegido con Rate Limiting
 app.post('/api/login', (req, res) => {
-  const { password } = req.body;
+  const clientIp = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '127.0.0.1';
+  const limit = checkLoginRateLimit(clientIp);
+  if (!limit.allowed) {
+    return res.status(429).json({ success: false, error: limit.error });
+  }
+
+  const { password } = req.body || {};
   if (verifyAdminPassword(password)) {
-    const sessionToken = crypto.randomBytes(24).toString('hex');
-    activeTokens.add(sessionToken);
+    loginAttemptsMap.delete(clientIp);
+    const sessionToken = crypto.randomBytes(32).toString('hex');
+    activeTokens.set(sessionToken, Date.now() + TOKEN_TTL_MS);
+
+    // Limpieza oportunista de tokens expirados
+    if (activeTokens.size > 200) {
+      const now = Date.now();
+      for (const [t, exp] of activeTokens.entries()) {
+        if (now > exp) activeTokens.delete(t);
+      }
+    }
+
     res.json({ success: true, token: sessionToken });
   } else {
+    recordFailedLogin(clientIp);
     res.status(401).json({ success: false, error: 'Contraseña incorrecta' });
   }
 });
@@ -755,15 +848,18 @@ app.post('/api/system/remote-host', (req, res) => {
   }
 });
 
-// Container Management Endpoints
+// Container Management Endpoints (Protegidos con autenticación y validación de entrada)
 app.get('/api/docker/containers/:id/logs', (req, res) => {
   const cId = req.params.id;
-  const tail = req.query.tail || 100;
+  if (!/^[a-zA-Z0-9_\-\.]+$/.test(cId)) {
+    return res.status(400).json({ success: false, error: 'Identificador de contenedor inválido' });
+  }
+  const tail = Math.min(Math.max(parseInt(req.query.tail, 10) || 100, 1), 2000);
   const isWindows = process.platform === 'win32';
   if (!isWindows && fs.existsSync('/var/run/docker.sock')) {
     const options = {
       socketPath: '/var/run/docker.sock',
-      path: `/containers/${cId}/logs?stdout=true&stderr=true&tail=${tail}`,
+      path: `/containers/${encodeURIComponent(cId)}/logs?stdout=true&stderr=true&tail=${tail}`,
       method: 'GET',
       headers: { 'Host': 'docker' },
       timeout: 6000
@@ -786,13 +882,16 @@ app.get('/api/docker/containers/:id/logs', (req, res) => {
   }
 });
 
-app.post('/api/docker/containers/:id/restart', (req, res) => {
+app.post('/api/docker/containers/:id/restart', requireAdminAuth, (req, res) => {
   const cId = req.params.id;
+  if (!/^[a-zA-Z0-9_\-\.]+$/.test(cId)) {
+    return res.status(400).json({ success: false, error: 'Identificador de contenedor inválido' });
+  }
   const isWindows = process.platform === 'win32';
   if (!isWindows && fs.existsSync('/var/run/docker.sock')) {
     const options = {
       socketPath: '/var/run/docker.sock',
-      path: `/containers/${cId}/restart`,
+      path: `/containers/${encodeURIComponent(cId)}/restart`,
       method: 'POST',
       headers: { 'Host': 'docker' },
       timeout: 15000

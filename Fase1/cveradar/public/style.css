@@ -899,163 +899,6 @@ body {
 .text-orange { color: var(--orange); }
 .text-rose { color: var(--rose); }
 
-/* ========================================================================= */
-/* ULTRA RESPONSIVE DESIGN FOR ALL SCREENS (MOBILE, TABLET, DESKTOP, 4K/TV)   */
-/* ========================================================================= */
-
-/* Grandes pantallas y 4K TVs */
-@media (min-width: 1600px) {
-  .main-container {
-    max-width: 1760px;
-    padding: 30px;
-  }
-  .stats-grid {
-    grid-template-columns: repeat(5, 1fr);
-    gap: 18px;
-  }
-  .cve-grid {
-    grid-template-columns: repeat(auto-fill, minmax(400px, 1fr));
-    gap: 20px;
-  }
-}
-
-/* Tablets e iPads */
-@media (max-width: 992px) {
-  .navbar {
-    padding: 12px 18px;
-    gap: 12px;
-  }
-  .main-container {
-    padding: 16px;
-  }
-  .stats-grid {
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-    gap: 10px;
-  }
-  .briefing-banner {
-    flex-direction: column;
-    align-items: stretch;
-    padding: 16px;
-  }
-  .banner-actions {
-    justify-content: flex-end;
-  }
-  .cve-grid {
-    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  }
-}
-
-/* Teléfonos y pantallas móviles estándar */
-@media (max-width: 768px) {
-  .navbar {
-    flex-direction: column;
-    align-items: stretch;
-    padding: 12px;
-    gap: 12px;
-  }
-  .brand {
-    justify-content: flex-start;
-  }
-  .brand-text h1 {
-    font-size: 1.15rem;
-  }
-  .brand-text .subtitle {
-    font-size: 0.68rem;
-  }
-  .header-center {
-    display: none;
-  }
-  .header-actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    width: 100%;
-    gap: 8px;
-  }
-  .header-actions .btn {
-    flex: 1;
-    justify-content: center;
-    padding: 7px 10px;
-    font-size: 0.75rem;
-  }
-  .hide-mobile {
-    display: none !important;
-  }
-  .main-container {
-    padding: 10px;
-    gap: 14px;
-  }
-  .stats-grid {
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-  }
-  .stat-card {
-    padding: 12px 14px;
-  }
-  .stat-val {
-    font-size: 1.5rem;
-  }
-  .briefing-banner {
-    padding: 14px;
-    gap: 12px;
-  }
-  .banner-left {
-    align-items: flex-start;
-  }
-  .banner-actions {
-    flex-direction: column;
-    width: 100%;
-  }
-  .banner-actions .btn {
-    width: 100%;
-    justify-content: center;
-  }
-  .search-box input {
-    padding: 12px 40px;
-    font-size: 0.82rem;
-  }
-  .filter-tabs {
-    overflow-x: auto;
-    padding-bottom: 4px;
-    flex-wrap: nowrap;
-    width: 100%;
-  }
-  .filter-tab {
-    flex-shrink: 0;
-  }
-  .cve-grid {
-    grid-template-columns: 1fr;
-    gap: 12px;
-  }
-  .modal-card {
-    width: 96vw;
-    margin: 8px;
-    max-height: 94vh;
-  }
-  .modal-body {
-    padding: 16px;
-  }
-  .modal-meta-grid {
-    grid-template-columns: 1fr 1fr;
-  }
-}
-
-/* Móviles pequeños (< 480px) */
-@media (max-width: 480px) {
-  .stats-grid {
-    grid-template-columns: 1fr;
-  }
-  .brand-text .subtitle {
-    display: none;
-  }
-  .copy-url-box {
-    flex-direction: column;
-  }
-  .form-grid {
-    grid-template-columns: 1fr !important;
-  }
-}
-
 /* WATCHLIST MANAGEMENT MODAL */
 .watchlist-actions-bar {
   display: flex;
@@ -1481,4 +1324,200 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ========================================================================= */
+/* ULTRA RESPONSIVE DESIGN FOR ALL SCREENS (MOBILE, TABLET, DESKTOP, 4K/TV)   */
+/* ========================================================================= */
+
+/* 1. Grandes pantallas y 4K TVs (>= 1600px) */
+@media (min-width: 1600px) {
+  .main-container {
+    max-width: 1760px;
+    padding: 30px;
+  }
+  .stats-grid {
+    grid-template-columns: repeat(5, 1fr);
+    gap: 18px;
+  }
+  .cve-grid {
+    grid-template-columns: repeat(auto-fill, minmax(400px, 1fr));
+    gap: 20px;
+  }
+}
+
+/* 2. Tablets e iPads (<= 992px) */
+@media (max-width: 992px) {
+  .navbar {
+    padding: 12px 18px;
+    gap: 12px;
+  }
+  .main-container {
+    padding: 16px;
+  }
+  .stats-grid {
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 10px;
+  }
+  .briefing-banner {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 16px;
+  }
+  .banner-actions {
+    justify-content: flex-end;
+  }
+  .cve-grid {
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  }
+}
+
+/* 3. Teléfonos y pantallas móviles estándar (<= 768px) */
+@media (max-width: 768px) {
+  .navbar {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 12px;
+    gap: 12px;
+  }
+  .brand {
+    justify-content: flex-start;
+  }
+  .brand-text h1 {
+    font-size: 1.15rem;
+  }
+  .brand-text .subtitle {
+    font-size: 0.68rem;
+  }
+  .header-center {
+    display: none;
+  }
+  .header-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    width: 100%;
+    gap: 8px;
+  }
+  .header-actions .btn {
+    flex: 1;
+    justify-content: center;
+    padding: 7px 10px;
+    font-size: 0.75rem;
+  }
+  .hide-mobile {
+    display: none !important;
+  }
+  .main-container {
+    padding: 10px;
+    gap: 14px;
+  }
+  .stats-grid {
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .stat-card {
+    padding: 12px 14px;
+  }
+  .stat-val {
+    font-size: 1.5rem;
+  }
+  .briefing-banner {
+    padding: 14px;
+    gap: 12px;
+  }
+  .banner-left {
+    align-items: flex-start;
+  }
+  .banner-actions {
+    flex-direction: column;
+    width: 100%;
+  }
+  .banner-actions .btn {
+    width: 100%;
+    justify-content: center;
+  }
+  .search-box input {
+    padding: 12px 40px;
+    font-size: 0.82rem;
+  }
+  .filter-tabs {
+    overflow-x: auto;
+    padding-bottom: 4px;
+    flex-wrap: nowrap;
+    width: 100%;
+    -webkit-overflow-scrolling: touch;
+  }
+  .filter-tab {
+    flex-shrink: 0;
+  }
+  .cve-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .watchlist-item-card {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .item-left {
+    width: 100%;
+  }
+  .item-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .component-form-box {
+    padding: 12px;
+  }
+  .form-grid {
+    grid-template-columns: 1fr;
+  }
+  .modal-card {
+    width: 96vw;
+    margin: 8px;
+    max-height: 94vh;
+  }
+  .modal-body {
+    padding: 16px;
+  }
+  .modal-meta-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+/* 4. Móviles pequeños (<= 480px) */
+@media (max-width: 480px) {
+  .stats-grid {
+    grid-template-columns: 1fr;
+  }
+  .brand-text .subtitle {
+    display: none;
+  }
+  .copy-url-box {
+    flex-direction: column;
+  }
+  .form-grid {
+    grid-template-columns: 1fr !important;
+  }
+  .modal-meta-grid {
+    grid-template-columns: 1fr;
+  }
+  .keyword-pill {
+    font-size: 0.68rem;
+  }
+}
+
+/* 5. Extra pequeños (<= 360px) */
+@media (max-width: 360px) {
+  .navbar {
+    padding: 8px;
+  }
+  .stat-val {
+    font-size: 1.25rem;
+  }
+  .btn {
+    padding: 6px 10px;
+    font-size: 0.72rem;
+  }
 }
