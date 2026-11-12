@@ -1,4 +1,4 @@
-# 🚀 JRDB Local Services & Homelab Ecosystem
+# 🚀 JRDB Local Services & Homelab Ecosystem (Fase 1)
 
 ![JRDB Local Services Banner](docs/img/services_banner.jpg)
 
@@ -9,6 +9,7 @@
   <img src="https://img.shields.io/badge/Suricata_IDS-7.x-CC0000?style=for-the-badge&logo=security&logoColor=white" alt="Suricata IDS" />
   <img src="https://img.shields.io/badge/MikroTik-RouterOS_v7-00457C?style=for-the-badge&logo=mikrotik&logoColor=white" alt="MikroTik" />
   <img src="https://img.shields.io/badge/Tapo-KLAP_Local-00A9E0?style=for-the-badge&logo=tp-link&logoColor=white" alt="Tapo KLAP" />
+  <img src="https://img.shields.io/badge/Status-Production_Ready-success?style=for-the-badge" alt="Status" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="License" />
 </p>
 
@@ -16,28 +17,29 @@
 
 ## 🌟 Resumen del Proyecto
 
-**JRDB Local Services** es una suite integral de infraestructura y observabilidad para entornos locales (*Homelab* / *Small Office*). Integra en un único stack orquestado con **Docker Compose**:
-1. **Centro de Control & Monitor de Host (Puerto 80):** Monitoreo de telemetría de hardware (CPU, RAM, Red I/O, Disco), lanzador de aplicaciones y gestión visual de contenedores Docker.
-2. **SIEM & Centro de Logs OmniVision (Puerto 8080 & 514):** Ingesta Syslog en tiempo real desde routers MikroTik y detección de intrusiones con el motor **Suricata IDS** vía *TZSP streaming*.
-3. **Domótica Local DomoHub (Puerto 8085):** Control local sin nube de bombillas y enchufes inteligentes **TP-Link Tapo** mediante el protocolo cifrado KLAP.
-4. **Inteligencia de Vulnerabilidades VulnRadar (Puerto 8086):** Radar de CVEs con ingesta de alertas **CISA KEV**, cruce automático con tu infraestructura y **boletín de audio matutino para Siri / Atajos de iPhone**.
-5. **Streaming Multimedia Stremio (Puerto 11470):** Servidor local y caché de streaming acelerado.
-6. **Motor de Datos Central (MongoDB 6.0):** Persistencia optimizada con rotación automática mediante índices TTL a 90 días.
+**JRDB Local Services (Fase 1)** es una suite integral de infraestructura, telemetría y ciberseguridad para entornos locales (*Homelab* / *Small Office*). Integra en un único stack desacoplado y orquestado con **Docker Compose**:
+
+1. **Centro de Control & Monitor de Host (Puerto 80):** Monitoreo de telemetría de hardware (CPU, RAM, Red I/O, Disco), latencia hacia gateways, lanzador de aplicaciones, gestión visual y consola interactiva de contenedores Docker.
+2. **SIEM & Centro de Logs OmniVision (Puerto 8080 & 514):** Ingesta Syslog en tiempo real desde routers MikroTik y detección de intrusiones con motor **Suricata IDS** vía *TZSP packet streaming*, con geolocalización GeoIP y protección anti-fuerza bruta.
+3. **Domótica Local DomoHub (Puerto 8085):** Control domótico 100% local sin nube para bombillas y enchufes inteligentes **TP-Link Tapo** mediante el protocolo criptográfico KLAP (AES-CBC + HMAC-SHA256).
+4. **Inteligencia de Vulnerabilidades VulnRadar (Puerto 8086):** Radar de CVEs con ingesta continua de catálogos **CISA KEV** y **GitHub Advisories**, correlación automática con tecnologías del entorno local y **boletín de audio matutino para Siri / Atajos de iPhone**.
+5. **Streaming Multimedia Stremio (Puerto 11470):** Servidor local de caché de streaming acelerado de alta fidelidad.
+6. **Motor de Datos Central (MongoDB 6.0):** Persistencia interna optimizada con rotación automática mediante índices TTL a 90 días.
 
 ---
 
 ## 📋 Catálogo de Servicios y Mapeo de Puertos
 
-| Servicio | Puerto Host | Protocolo | Descripción | URL Directa |
-| :--- | :---: | :---: | :--- | :--- |
-| **JRDB Operations Hub** | `80` | HTTP | Panel principal, telemetría y gestor de contenedores | [http://localhost](http://localhost) |
-| **OmniVision SIEM Hub** | `8080` | HTTP / WS | Visualizador de logs MikroTik y alertas Suricata IDS | [http://localhost:8080](http://localhost:8080) |
-| **Syslog Ingestion Engine**| `514` | UDP / TCP | Receptor de registros Syslog-ng de la red local | `syslog://<IP_HOST>:514` |
-| **Suricata IDS Engine** | `37008` | UDP | Ingesta de paquetes duplicados (TZSP) desde el router | `tzsp://<IP_HOST>:37008` |
-| **DomoHub Tapo** | `8085` | HTTP | Control domótico y consumo eléctrico en tiempo real | [http://localhost:8085](http://localhost:8085) |
-| **JRDB VulnRadar** | `8086` | HTTP | Radar CVE, feed de amenazas y endpoints para Siri | [http://localhost:8086](http://localhost:8086) |
-| **Stremio Engine** | `11470`| HTTP | Servidor multimedia y acelerador de streaming | [http://localhost:11470](http://localhost:11470) |
-| **MongoDB Core (DB)** | `27017`| TCP | Base de datos persistente (acceso interno en red Docker) | *Red Interna* |
+| Servicio | Puerto Host | Protocolo | Descripción | URL Directa | Endpoint de Salud |
+| :--- | :---: | :---: | :--- | :--- | :--- |
+| **JRDB Operations Hub** | `80` | HTTP | Panel principal, monitor de host, lanzador y Docker manager | [http://localhost](http://localhost) | `GET /api/health` |
+| **OmniVision SIEM Hub** | `8080` | HTTP / WS | Visualizador Syslog MikroTik, mapa GeoIP y alertas Suricata | [http://localhost:8080](http://localhost:8080) | `GET /api/health` |
+| **Syslog Ingestion Engine** | `514` | UDP / TCP | Receptor de registros Syslog-ng RFC5424 desde el router | `syslog://<IP_HOST>:514` | *Daemon Syslog* |
+| **Suricata IDS Engine** | `37008` | UDP | Ingesta de paquetes duplicados (TZSP) desde MikroTik | `tzsp://<IP_HOST>:37008` | *Motor IDS* |
+| **DomoHub Tapo** | `8085` | HTTP | Control domótico local y telemetría de potencia activa (W) | [http://localhost:8085](http://localhost:8085) | `GET /api/health` |
+| **JRDB VulnRadar** | `8086` | HTTP | Radar CVE, feed CISA KEV y síntesis de voz para Siri | [http://localhost:8086](http://localhost:8086) | `GET /api/health` |
+| **Stremio Engine** | `11470` | HTTP | Servidor multimedia y acelerador de streaming | [http://localhost:11470](http://localhost:11470) | *HTTP 11470* |
+| **MongoDB Core (DB)** | `27017` | TCP | Base de datos persistente (aislada en red interna `servicios_net`) | *Red Interna Docker* | `mongosh admin ping` |
 
 ---
 
@@ -45,38 +47,38 @@
 
 ```mermaid
 graph TD
-    subgraph LAN["Red Local Doméstica / Oficina (LAN)"]
-        MikroTik["Router MikroTik (RouterOS)"]
-        IoT["Dispositivos Tapo (L530 / P110)"]
-        Clients["Navegadores & Atajos Siri iOS"]
+    subgraph LAN["Red Local Doméstica / Oficina (192.168.250.0/24)"]
+        MikroTik["Router MikroTik (192.168.250.1)"]
+        IoT["Dispositivos Tapo (L530 / P100 / P110)"]
+        Clients["Navegadores, Tablets & Atajos Siri iOS"]
     end
 
-    subgraph Host["Servidor Anfitrión Docker"]
+    subgraph Host["Servidor Anfitrión Docker (192.168.250.118)"]
         subgraph Net["Red Docker Virtual (servicios_net)"]
-            Hub["Operations Hub (:80)"]
-            Omni["OmniVision SIEM (:8080)"]
-            Syslog["Syslog-ng (:514)"]
+            Hub["Operations Hub (:80)<br/><i>healthcheck: /api/health</i>"]
+            Omni["OmniVision SIEM (:8080)<br/><i>healthcheck: /api/health</i>"]
+            Syslog["Syslog-ng Engine (:514)"]
             Suri["Suricata IDS (:37008)"]
-            Domo["DomoHub Tapo (:8085)"]
-            CVE["VulnRadar (:8086)"]
-            Strem["Stremio (:11470)"]
-            Mongo[("MongoDB 6.0 (:27017)")]
+            Domo["DomoHub Tapo (:8085)<br/><i>healthcheck: /api/health</i>"]
+            CVE["VulnRadar (:8086)<br/><i>healthcheck: /api/health</i>"]
+            Strem["Stremio Server (:11470)"]
+            Mongo[("MongoDB 6.0 (:27017)<br/><i>healthcheck: mongosh ping</i>")]
         end
     end
 
-    MikroTik -->|Syslog RFC5424 :514| Syslog
-    MikroTik -->|TZSP Stream :37008| Suri
-    Syslog --> Omni
-    Suri --> Omni
+    MikroTik -->|Syslog RFC5424 UDP/TCP :514| Syslog
+    MikroTik -->|TZSP Stream UDP :37008| Suri
+    Syslog -->|router.log compartido| Omni
+    Suri -->|fast.log / eve.json compartido| Omni
     Clients -->|HTTP :80| Hub
-    Clients -->|HTTP :8080| Omni
+    Clients -->|HTTP :8080 & WS| Omni
     Clients -->|HTTP :8085| Domo
     Clients -->|HTTP :8086| CVE
     Clients -->|HTTP :11470| Strem
-    Domo <-->|Protocolo KLAP Local| IoT
-    Hub --> Mongo
-    Omni --> Mongo
-    CVE --> Mongo
+    Domo <-->|Protocolo Criptográfico KLAP| IoT
+    Hub -->|Persistencia| Mongo
+    Omni -->|Logs & Alertas| Mongo
+    CVE -->|Catálogo CVEs| Mongo
 ```
 
 ---
@@ -84,28 +86,28 @@ graph TD
 ## 📸 Galería Visual del Ecosistema
 
 ### 1. JRDB Central Operations Hub & Monitor (Puerto 80)
-Panel de control con telemetría en tiempo real del equipo anfitrión (CPU, RAM, Rendimiento de Red y Almacenamiento), lanzador de servicios y consola para gestionar contenedores Docker sin necesidad de terminal SSH.
+Supervisión continua del equipo anfitrión (CPU, RAM, Rendimiento de Red y Disco en tiempo real), lanzador de servicios, alternador de host (Local vs VM Remota) y consola de gestión Docker completa (restart, stop, start, logs interactivos y exec). Diseño ultra-responsivo apto para modo NOC / Wallboard.
 
 ![Operations Hub Preview](docs/img/dashboard_preview.jpg)
 
 ---
 
 ### 2. OmniVision Syslog & Suricata SIEM Center (Puerto 8080)
-Centro de auditoría y ciberseguridad con streaming por WebSockets de los eventos del firewall de MikroTik, mapa mundial de geolocalización de ataques (GeoIP) y alertas críticas del motor de detección de intrusiones Suricata.
+Centro de auditoría y ciberseguridad con streaming por WebSockets de los eventos del firewall MikroTik, mapa mundial interactivo GeoIP de procedencia del tráfico, rate-limiting contra ataques de fuerza bruta en inicio de sesión y detección en tiempo real con motor de reglas Suricata IDS.
 
 ![OmniVision SIEM Preview](docs/img/omnivision_preview.jpg)
 
 ---
 
 ### 3. DomoHub Tapo — Control Domótico Local (Puerto 8085)
-Gestión directa de bombillas Tapo L530 (rueda de color RGB, temperatura cálida/fría y brillo) y enchufes Tapo P100/P110 con telemetría de potencia activa en vatios (**W**) en tiempo real, operando 100% en red local.
+Control domótico 100% fuera de la nube para bombillas Tapo L530 (selector cromático RGB, balance térmico cálido/frío y dimerización de brillo) y enchufes Tapo P100/P110 con medición de potencia instantánea en vatios (**W**), escenas preconfiguradas y comunicación cifrada mediante protocolo KLAP.
 
 ![DomoHub Preview](docs/img/domohub_preview.jpg)
 
 ---
 
 ### 4. JRDB VulnRadar & Integración con Atajos de Siri (Puerto 8086)
-Monitorización continua de vulnerabilidades críticas y explotación activa (**CISA KEV** y **GitHub Advisories**) con motor de síntesis de voz listo para ser invocado desde tu iPhone diciendo: *"Oye Siri, dame mi boletín de seguridad"*.
+Vigilancia continua de vulnerabilidades de explotación activa (**CISA KEV** y **GitHub Security Advisories**) correlacionadas con el software del ecosistema local, con limitador de peticiones (cooldown anti-saturación) y generador de boletines de seguridad hablados para iPhone: *"Oye Siri, dame mi boletín de seguridad"*.
 
 ![CVE Radar Preview](docs/img/cveradar_preview.jpg)
 
@@ -114,11 +116,11 @@ Monitorización continua de vulnerabilidades críticas y explotación activa (**
 ## ⚡ Guía de Despliegue Rápido
 
 ### Requisitos Previos
-- **Docker Engine 24.0+** y **Docker Compose v2.0+** instalados en el sistema anfitrión (Linux, Windows con WSL2 o macOS).
-- Puertos libres en el host: `80`, `8080`, `8085`, `8086`, `11470`, `514` (UDP/TCP) y `37008` (UDP).
+- **Docker Engine 24.0+** y **Docker Compose v2.0+** instalados en el host (Linux Photon OS / Debian / Ubuntu, o Windows con WSL2).
+- Puertos disponibles en el host: `80`, `8080`, `8085`, `8086`, `11470`, `514` (UDP/TCP) y `37008` (UDP).
 
 ### Paso 1: Configurar Variables de Entorno
-Copia la plantilla `.env.example` como `.env` y personaliza tu nombre, IP de router y contraseñas:
+Copia la plantilla `.env.example` como `.env` y personaliza los parámetros del entorno:
 ```bash
 # En Linux / macOS / Git Bash:
 cp .env.example .env
@@ -126,49 +128,65 @@ cp .env.example .env
 # En Windows PowerShell:
 Copy-Item .env.example .env
 ```
-Edita `.env` para indicar tu nombre para Siri (`USER_NAME`), la IP de tu router (`ROUTER_IP`) y tu contraseña de administrador para OmniVision (`OMNIVISION_ADMIN_PASSWORD`).
 
-### Paso 2: Desplegar los Contenedores
+Configura en `.env`:
+- `USER_NAME`: Nombre del usuario para el boletín hablado de Siri.
+- `ROUTER_IP`: Dirección IP del router MikroTik (`192.168.250.1` o según tu red).
+- `OMNIVISION_ADMIN_PASSWORD`: Contraseña para inicio de sesión en OmniVision.
+- `AUTH_SECRET`: Secreto criptográfico aleatorio para las sesiones del Hub.
+- `TAPO_EMAIL` y `TAPO_PASSWORD`: Opcional, para sincronización inicial de dispositivos Tapo.
+
+### Paso 2: Desplegar y Compilar los Contenedores
 ```bash
 docker compose up -d --build
 ```
 
-### Paso 3: Verificar el Estado de los Contenedores
+### Paso 3: Verificar el Estado de Salud (Healthchecks)
 ```bash
 docker compose ps
 ```
-Todos los contenedores deben figurar con estado `Up` y `healthy`.
+Todos los contenedores deben figurar con estado `Up (healthy)`.
 
-### Paso 4: Abrir en el Navegador
-Abre tu navegador web favorito y entra en:
+### Paso 4: Acceder a la Interfaz
+Abre tu navegador web y dirígete a:
 ```text
 http://localhost
 ```
+*(O accede desde otro dispositivo de la red LAN mediante `http://<IP_DEL_SERVIDOR>`)*.
 
 ---
 
 ## 📚 Documentación Detallada
 
-Para consultar la información completa, consulta las dos guías especializadas:
+Para consultar la información técnica y funcional completa, revisa las guías especializadas:
 
 - 📘 **[Manual de Usuario y Operación Cotidiana (docs/GUIA_USUARIO.md)](docs/GUIA_USUARIO.md)**  
-  Guía didáctica para el usuario final: navegación por los paneles, lectura de métricas, activación del modo Kiosk/NOC para pantallas de pared, control domótico de luces y configuración paso a paso del **Atajo de Siri en iPhone**.
+  Manual didáctico para la operación cotidiana: navegación visual, interpretación de métricas, modo NOC/Wallboard de pantalla completa, escenas domóticas, configuración paso a paso del **Atajo de Siri en iOS** y resolución de dudas comunes.
 
 - 🛠️ **[Manual Técnico, Arquitectura y APIs (docs/ARQUITECTURA_TECNICA.md)](docs/ARQUITECTURA_TECNICA.md)**  
-  Documentación para desarrolladores y DevOps: diagramas de secuencia, política de recursos y seguridad (`no-new-privileges`, cuotas de CPU/RAM), comandos CLI de MikroTik RouterOS, esquema de colecciones MongoDB con índices TTL, y catálogo de endpoints REST / WebSockets.
+  Especificación de arquitectura para administradores y desarrolladores: diagramas de secuencia, especificación de contenedores y límites de hardware, políticas de seguridad y sanitización, comandos de configuración para RouterOS v7, modelo de datos MongoDB con índices TTL, y catálogo completo de APIs REST y WebSockets.
 
-- 🧪 **[Fase 2: Stack de Pruebas Wazuh SIEM + n8n SOAR (../servicios-test/GUIA_DESPLIEGUE.md)](../servicios-test/GUIA_DESPLIEGUE.md)**  
-  Guía para el despliegue del stack avanzado con Wazuh Manager, Indexer (OpenSearch), Dashboard y motor de flujos con IA en n8n.
+- 🧪 **[Fase 2: Stack Avanzado Wazuh SIEM + n8n SOAR (../Fase2/GUIA_DESPLIEGUE.md)](../Fase2/GUIA_DESPLIEGUE.md)**  
+  Guía para el despliegue del stack de pruebas y observabilidad avanzada con Wazuh Manager, Indexer (OpenSearch), Dashboard corporativo y flujos SOAR automatizados con IA en n8n.
 
 ---
 
 ## 🛡️ Seguridad y Buenas Prácticas Implementadas
 
-- **Aislamiento de Procesos:** Todos los contenedores cuentan con la bandera `security_opt: [no-new-privileges:true]`.
-- **Topes de Hardware:** Asignación explícita de `mem_limit` y `cpus` en cada servicio para proteger la estabilidad del host.
-- **Protección contra Llenado de Disco:** Rotación estricta de logs de Docker con driver `json-file` limitado a `max-size: 10m` y `max-file: 3`.
-- **Indexación TTL en MongoDB:** Limpieza automática en segundo plano de registros de logs que superen los 90 días de antigüedad.
-- **Sin Dependencia de la Nube para IoT:** Control domótico Tapo local mediante protocolo KLAP con cifrado de capa de transporte.
+- **Aislamiento de Privilegios:** Todos los contenedores cuentan con la bandera `security_opt: [no-new-privileges:true]` para impedir escalado mediante binarios setuid.
+- **Sondas de Salud Estandarizadas (Healthchecks):** Cada microservicio expone `/api/health` y Docker Compose monitoriza la disponibilidad con políticas estrictas de reintento.
+- **Cabeceras de Seguridad HTTP:** Todos los servicios Node.js inyectan automáticamente cabeceras de protección web:
+  - `X-Frame-Options: SAMEORIGIN`
+  - `X-Content-Type-Options: nosniff`
+  - `Referrer-Policy: strict-origin-when-cross-origin`
+  - `X-XSS-Protection: 1; mode=block`
+- **Mitigación de Ataques de Fuerza Bruta:** OmniVision implementa rate limiting en `/api/login` (máximo 5 intentos fallidos con bloqueo temporal por IP de 60 segundos) y validación segura con `crypto.timingSafeEqual`.
+- **Sanitización de Entradas en Proxy Docker:** Validación mediante expresiones regulares (`/^[a-zA-Z0-9_\-\.]+$/`) en nombres de contenedores y archivos de backup para neutralizar ataques de *Path Traversal* e inyecciones.
+- **Límites de Carga Útil (Payload Limits):** Middlewares de Express configurados con límites de tamaño (`1mb` / `2mb`) para prevenir ataques de denegación de servicio por agotamiento de memoria.
+- **Cuotas de Hardware Rigurosas:** Asignación explícita de `mem_limit`, `NODE_OPTIONS` y cuotas de CPU en cada servicio para proteger la estabilidad del host.
+- **Protección contra Agotamiento de Disco:** Rotación estricta de registros de Docker (`json-file` limitado a `max-size: 10m` y `max-file: 3`).
+- **Indexación Temporal TTL en MongoDB:** Purgado automático en segundo plano de registros de logs que superen los 90 días de antigüedad.
+- **Protección de Secretos y Certificados:** Reglas de `.gitignore` estrictas para excluir claves privadas (`.key`, `.pem`, `.pfx`), certificados y archivos `.env`.
 
 ---
 
@@ -178,16 +196,20 @@ Para consultar la información completa, consulta las dos guías especializadas:
 # Ver registros en tiempo real de todos los servicios
 docker compose logs -f
 
-# Reiniciar un servicio puntual (ej. DomoHub)
+# Ver registros de un servicio específico
+docker compose logs -f omnivision-ui
+docker compose logs -f dashboard
+
+# Reiniciar un servicio individual
 docker compose restart domo-hub
 
-# Detener los servicios sin borrar datos
-docker compose stop
-
-# Detener y eliminar contenedores manteniendo los volúmenes intactos
+# Detener los servicios preservando volúmenes de datos
 docker compose down
 
-# Ver estadísticas de consumo de CPU y RAM de Docker en vivo
+# Reconstruir imágenes tras cambios de código
+docker compose up -d --build
+
+# Monitorear consumo de CPU y memoria en vivo
 docker stats
 ```
 
