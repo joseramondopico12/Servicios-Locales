@@ -16,6 +16,7 @@ try {
 } catch (_) {}
 
 const app = express();
+app.disable('x-powered-by');
 const PORT = process.env.PORT || 80;
 
 const DATA_DIR = path.join(__dirname, 'data');
@@ -198,19 +199,65 @@ function hexToHsv(hex) {
 }
 
 // -----------------------------------------------------------------------------
-// MIDDLEWARES & CABECERAS DE SEGURIDAD HTTP
+// MIDDLEWARES & CABECERAS DE SEGURIDAD HTTP (Hardening CIS / OWASP)
 // -----------------------------------------------------------------------------
+const CSP_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com",
+  "font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com data:",
+  "img-src 'self' data: https: blob:",
+  "connect-src 'self' http: https:",
+  "frame-ancestors 'self'",
+  "base-uri 'self'",
+  "form-action 'self'"
+].join('; ');
+
 app.use((req, res, next) => {
+  res.removeHeader('X-Powered-By');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('X-XSS-Protection', '1; mode=block');
+  res.setHeader('Content-Security-Policy', CSP_POLICY);
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  next();
+});
+
+// Middleware de bloqueo proactivo contra escaneos y exposición de secretos (.env, .git, actuator, swagger, admin)
+app.use((req, res, next) => {
+  const normPath = decodeURIComponent(req.path || '').toLowerCase();
+  if (
+    normPath.startsWith('/.') ||
+    normPath.includes('/.') ||
+    normPath.includes('.env') ||
+    normPath.includes('.git') ||
+    normPath.includes('.svn') ||
+    normPath.includes('.bak') ||
+    normPath.includes('.conf') ||
+    normPath.includes('docker')
+  ) {
+    return res.status(403).json({ success: false, error: 'Acceso prohibido al recurso solicitado.' });
+  }
+  if (
+    normPath.includes('swagger') ||
+    normPath.includes('actuator') ||
+    normPath.includes('api-docs') ||
+    normPath.startsWith('/wp-') ||
+    normPath.startsWith('/admin') ||
+    normPath.startsWith('/dashboard')
+  ) {
+    return res.status(404).json({ success: false, error: 'Recurso no encontrado.' });
+  }
   next();
 });
 
 app.use(cors());
 app.use(express.json({ limit: '1mb' }));
-app.use(express.static(path.join(__dirname, 'public')));
+app.use(express.static(path.join(__dirname, 'public'), {
+  dotfiles: 'deny'
+}));
 
 // Standardized Healthcheck Endpoint
 app.get('/api/health', (req, res) => {
@@ -228,12 +275,11 @@ app.get('/api/health', (req, res) => {
 // ENDPOINTS DE CONFIGURACIÓN Y ESTADO GENERAL
 // -----------------------------------------------------------------------------
 
-// Estado del sistema y credenciales
+// Estado del sistema y métricas generales
 app.get('/api/status', (req, res) => {
   res.json({
     status: 'online',
     version: '1.0.0',
-    credentialsConfigured: Boolean(appConfig.tapoEmail && appConfig.tapoPassword),
     totalDevices: devices.length,
     timestamp: new Date().toISOString()
   });
@@ -632,9 +678,14 @@ app.post('/api/master/all-on', async (req, res) => {
   res.json({ success: true, results });
 });
 
-// Fallback a frontend SPA
-app.get('*', (req, res) => {
+// Servir la interfaz SPA en la raíz
+app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
+// Manejador 404 para cualquier ruta no mapeada (evita falsos 200 en escaneos de seguridad)
+app.use((req, res) => {
+  res.status(404).json({ success: false, error: 'Ruta no encontrada' });
 });
 
 // Arrancar servidor

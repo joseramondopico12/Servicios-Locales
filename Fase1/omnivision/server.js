@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const { MongoClient } = require('mongodb');
 
 const app = express();
+app.disable('x-powered-by');
 const server = http.createServer(app);
 const wss = new WebSocket.Server({ server, path: '/ws/logs' });
 
@@ -37,18 +38,65 @@ MongoClient.connect(MONGO_URL, { useNewUrlParser: true, useUnifiedTopology: true
     console.error('❌ MongoDB Connection Error:', err.message);
   });
 
-// Cabeceras de seguridad HTTP
+// Definición de Content-Security-Policy (CSP) robusta
+const CSP_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com",
+  "font-src 'self' https://fonts.gstatic.com data:",
+  "img-src 'self' data: https: blob: https://*.tile.openstreetmap.org",
+  "connect-src 'self' ws: wss: http: https:",
+  "frame-ancestors 'self'",
+  "base-uri 'self'",
+  "form-action 'self'"
+].join('; ');
+
+// Cabeceras de seguridad HTTP globales (Hardening CIS / OWASP)
 app.use((req, res, next) => {
+  res.removeHeader('X-Powered-By');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('X-XSS-Protection', '1; mode=block');
+  res.setHeader('Content-Security-Policy', CSP_POLICY);
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  next();
+});
+
+// Middleware de bloqueo proactivo contra escaneos y exposición de secretos (.env, .git, actuator, swagger)
+app.use((req, res, next) => {
+  const normPath = decodeURIComponent(req.path || '').toLowerCase();
+  if (
+    normPath.startsWith('/.') ||
+    normPath.includes('/.') ||
+    normPath.includes('.env') ||
+    normPath.includes('.git') ||
+    normPath.includes('.svn') ||
+    normPath.includes('.bak') ||
+    normPath.includes('.conf') ||
+    normPath.includes('docker')
+  ) {
+    return res.status(403).json({ success: false, error: 'Acceso prohibido al recurso solicitado.' });
+  }
+  if (
+    normPath.includes('swagger') ||
+    normPath.includes('actuator') ||
+    normPath.includes('api-docs') ||
+    normPath.startsWith('/wp-')
+  ) {
+    return res.status(404).json({ success: false, error: 'Recurso no encontrado.' });
+  }
   next();
 });
 
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
-app.use(express.static(path.join(__dirname, 'public')));
+app.use(express.static(path.join(__dirname, 'public'), {
+  maxAge: '15m',
+  etag: true,
+  dotfiles: 'deny'
+}));
 
 // Standardized Healthcheck Endpoint
 app.get('/api/health', (req, res) => {
@@ -167,7 +215,7 @@ app.post('/api/login', (req, res) => {
 });
 
 // Test IDS Alert Endpoint (allows instant validation of IDS notifications & UI rendering)
-app.post('/api/test-alert', (req, res) => {
+app.post('/api/test-alert', requireAdminAuth, (req, res) => {
   const alerts = [
     `[1:2010935:3] [IDS ALERT] ☣️ ET SCAN Suspicious inbound to MSSQL port 1433 [Classification: Misc Attack] [Priority: 2] {TCP} 198.51.100.25:54321 -> 192.168.88.1:1433`,
     `[1:2034647:2] [IDS ALERT] ☣️ ET EXPLOIT Apache log4j RCE Attempt (CVE-2021-44228) [Classification: Attempted Administrator Privilege Gain] [Priority: 1] {TCP} 45.146.164.110:53210 -> 192.168.88.10:80`,
@@ -254,7 +302,7 @@ app.get('/api/settings', (req, res) => {
   res.json({ success: true, settings: appSettings });
 });
 
-app.post('/api/settings', (req, res) => {
+app.post('/api/settings', requireAdminAuth, (req, res) => {
   try {
     appSettings = { ...appSettings, ...req.body };
     fs.writeFileSync(SETTINGS_FILE, JSON.stringify(appSettings, null, 2));
@@ -420,7 +468,7 @@ app.get('/api/suricata/rules-status', (req, res) => {
 });
 
 // Endpoint POST: Disparar actualización manual
-app.post('/api/suricata/update-rules', async (req, res) => {
+app.post('/api/suricata/update-rules', requireAdminAuth, async (req, res) => {
   try {
     const result = await triggerSuricataUpdate();
     res.json({ success: true, ...result });
@@ -834,7 +882,7 @@ app.get('/api/system/remote', async (req, res) => {
 });
 
 // Remote Host Configuration Endpoint
-app.post('/api/system/remote-host', (req, res) => {
+app.post('/api/system/remote-host', requireAdminAuth, (req, res) => {
   const { remoteHostUrl } = req.body;
   if (!remoteHostUrl) {
     return res.status(400).json({ success: false, error: 'URL requerida' });
@@ -849,7 +897,7 @@ app.post('/api/system/remote-host', (req, res) => {
 });
 
 // Container Management Endpoints (Protegidos con autenticación y validación de entrada)
-app.get('/api/docker/containers/:id/logs', (req, res) => {
+app.get('/api/docker/containers/:id/logs', requireAdminAuth, (req, res) => {
   const cId = req.params.id;
   if (!/^[a-zA-Z0-9_\-\.]+$/.test(cId)) {
     return res.status(400).json({ success: false, error: 'Identificador de contenedor inválido' });
@@ -1223,7 +1271,7 @@ app.get('/api/history', async (req, res) => {
 });
 
 // REST Endpoint: Clear active log file
-app.post('/api/logs/clear', (req, meRes) => {
+app.post('/api/logs/clear', requireAdminAuth, (req, meRes) => {
   try {
     if (fs.existsSync(LOG_FILE)) {
       // Physical truncate since we now have RW access

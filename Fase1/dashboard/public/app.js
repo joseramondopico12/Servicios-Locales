@@ -1323,7 +1323,8 @@ document.addEventListener('DOMContentLoaded', () => {
   // ---------------------------------------------------------------------------
   if (btnExportSettings) {
     btnExportSettings.addEventListener('click', () => {
-      window.location.href = '/api/settings/export';
+      const token = localStorage.getItem(AUTH_TOKEN_KEY) || '';
+      window.location.href = `/api/settings/export?token=${encodeURIComponent(token)}`;
     });
   }
 

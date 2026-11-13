@@ -166,6 +166,12 @@ Para consultar la información técnica y funcional completa, revisa las guías 
 - 🛠️ **[Manual Técnico, Arquitectura y APIs (docs/ARQUITECTURA_TECNICA.md)](docs/ARQUITECTURA_TECNICA.md)**  
   Especificación de arquitectura para administradores y desarrolladores: diagramas de secuencia, especificación de contenedores y límites de hardware, políticas de seguridad y sanitización, comandos de configuración para RouterOS v7, modelo de datos MongoDB con índices TTL, y catálogo completo de APIs REST y WebSockets.
 
+- 🔒 **[Informe de Remediación de Seguridad v1.0 (docs/INFORME_REMEDIACION_SEGURIDAD.md)](docs/INFORME_REMEDIACION_SEGURIDAD.md)**  
+  Informe detallado de auditoría Blue Team & Red Team con todas las vulnerabilidades identificadas y medidas de mitigación aplicadas en endpoints, cabeceras, dependencias y telemetría.
+
+- 📋 **[Registro de Issue de Seguridad (docs/ISSUE_REMEDIACION_SEGURIDAD.md)](docs/ISSUE_REMEDIACION_SEGURIDAD.md)**  
+  Definición y seguimiento estructurado del Issue de seguridad para auditoría, trazabilidad y control de cambios.
+
 - 🧪 **[Fase 2: Stack Avanzado Wazuh SIEM + n8n SOAR (../Fase2/GUIA_DESPLIEGUE.md)](../Fase2/GUIA_DESPLIEGUE.md)**  
   Guía para el despliegue del stack de pruebas y observabilidad avanzada con Wazuh Manager, Indexer (OpenSearch), Dashboard corporativo y flujos SOAR automatizados con IA en n8n.
 
@@ -175,12 +181,25 @@ Para consultar la información técnica y funcional completa, revisa las guías 
 
 - **Aislamiento de Privilegios:** Todos los contenedores cuentan con la bandera `security_opt: [no-new-privileges:true]` para impedir escalado mediante binarios setuid.
 - **Sondas de Salud Estandarizadas (Healthchecks):** Cada microservicio expone `/api/health` y Docker Compose monitoriza la disponibilidad con políticas estrictas de reintento.
-- **Cabeceras de Seguridad HTTP:** Todos los servicios Node.js inyectan automáticamente cabeceras de protección web:
+- **Cabeceras de Seguridad HTTP Globales (OWASP / CIS):** Todos los servicios Node.js implementan cabeceras defensivas unificadas:
+  - `Content-Security-Policy`: Directivas estrictas para neutralizar inyecciones XSS y ataques de iframing malicioso.
   - `X-Frame-Options: SAMEORIGIN`
   - `X-Content-Type-Options: nosniff`
   - `Referrer-Policy: strict-origin-when-cross-origin`
   - `X-XSS-Protection: 1; mode=block`
-- **Mitigación de Ataques de Fuerza Bruta:** OmniVision implementa rate limiting en `/api/login` (máximo 5 intentos fallidos con bloqueo temporal por IP de 60 segundos) y validación segura con `crypto.timingSafeEqual`.
+  - `Permissions-Policy`: Restricción explícita de APIs sensibles (`camera=()`, `microphone=()`, `geolocation=()`, `payment=()`).
+  - `Cross-Origin-Opener-Policy: same-origin`
+- **Ocultación de Huella Tecnológica:** Desactivación y eliminación completa de la cabecera `X-Powered-By` en Express (`app.disable('x-powered-by')` y `res.removeHeader`) en todos los microservicios para evitar fingerprinting de servidores y versiones.
+- **Bloqueo Proactivo de Escaneos y Ficheros Sensibles:**
+  - Middleware de inspección de rutas que intercepta de forma inmediata peticiones a ficheros ocultos y confidenciales (`.env`, `.git`, `.svn`, `*.conf`, `*.bak`, `docker*`) respondiendo con **HTTP 403 Forbidden**.
+  - Intercepción de rutas de reconocimiento automatizado (`/swagger*`, `/actuator*`, `/api-docs*`, `/wp-*`) respondiendo con **HTTP 404 Not Found**.
+  - Configuración estricta `dotfiles: 'deny'` en el servicio de archivos estáticos de Express.
+- **Control de Acceso y Autorización Reforzada (RBAC):**
+  - Protección estricta en OmniVision con middleware `requireAdminAuth` en endpoints sensibles: vaciado/eliminación de evidencia Syslog (`/api/logs/clear`), consulta de logs de contenedores Docker del host (`/api/docker/containers/:id/logs`), actualización de reglas IDS (`/api/suricata/update-rules`), inyección de alertas (`/api/test-alert`), y modificación de configuración (`/api/settings`, `/api/system/remote-host`).
+  - Protección en Dashboard con `requireAdmin` en exportación de copias de seguridad (`/api/settings/export`) y `requireAuth` en consulta de ajustes (`/api/settings`). Token de autenticación requerido en la descarga de respaldos.
+- **Mitigación de Ataques de Fuerza Bruta:** OmniVision implementa rate limiting en `/api/login` (máximo 5 intentos fallidos con bloqueo temporal por IP de 60 segundos) y validación segura en tiempo constante con `crypto.timingSafeEqual`.
+- **Actualización de Dependencias contra CVEs:** Actualización de Express a la versión `^4.21.2` en todos los proyectos (`cveradar`, `dashboard`, `domohub`, `omnivision`), mitigando vulnerabilidades críticas y altas en parsers (`path-to-regexp`, `body-parser`, `serve-static`).
+- **Cumplimiento CIS-09 (Telemetría de Red & Syslog):** Incorporación de la capability Linux `NET_BIND_SERVICE` en el contenedor `syslog-engine` de `docker-compose.yml` para garantizar el enlace confiable en puertos privilegiados (514 UDP/TCP).
 - **Sanitización de Entradas en Proxy Docker:** Validación mediante expresiones regulares (`/^[a-zA-Z0-9_\-\.]+$/`) en nombres de contenedores y archivos de backup para neutralizar ataques de *Path Traversal* e inyecciones.
 - **Límites de Carga Útil (Payload Limits):** Middlewares de Express configurados con límites de tamaño (`1mb` / `2mb`) para prevenir ataques de denegación de servicio por agotamiento de memoria.
 - **Cuotas de Hardware Rigurosas:** Asignación explícita de `mem_limit`, `NODE_OPTIONS` y cuotas de CPU en cada servicio para proteger la estabilidad del host.

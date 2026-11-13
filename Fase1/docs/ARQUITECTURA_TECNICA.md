@@ -27,6 +27,7 @@ Este documento detalla la arquitectura técnica, especificación de contenedores
 7. [Referencia Completa de APIs REST & WebSockets](#7-referencia-completa-de-apis-rest--websockets)
 8. [Procedimientos de Despliegue, Diagnóstico y Backup](#8-procedimientos-de-despliegue-diagnóstico-y-backup)
 9. [Interconexión con Fase 2 (`Fase2` / Wazuh + n8n)](#9-interconexión-con-fase-2-fase2--wazuh--n8n)
+10. [Auditoría, Hardening & Remediación de Seguridad](#10-auditoría-hardening--remediación-de-seguridad)
 
 ---
 
@@ -242,10 +243,29 @@ sequenceDiagram
 
 ### Política de Hardening & Recursos
 
-Cada contenedor implementa directivas de producción estrictas en `docker-compose.yml`:
+Cada contenedor implementa directivas de producción estrictas en `docker-compose.yml` y a nivel de código de aplicación:
 - **`security_opt: - no-new-privileges:true`**: Bloquea la elevación de privilegios mediante binarios setuid/setgid tanto en los servicios web como en el motor de detección de intrusiones Suricata.
-- **Cabeceras de Seguridad HTTP:** Todos los servicios Node.js inyectan automáticamente en cada respuesta cabeceras `X-Frame-Options: SAMEORIGIN`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin` y `X-XSS-Protection: 1; mode=block`.
+- **Cabeceras de Seguridad HTTP Globales (OWASP / CIS):** Todos los servicios Node.js implementan un middleware unificado que inyecta:
+  - `Content-Security-Policy`: Directivas estrictas permitiendo scripts locales, WebSockets y CDNs autorizadas, bloqueando ataques de Cross-Site Scripting (XSS) e iframe injection.
+  - `X-Frame-Options: SAMEORIGIN`: Prevención rigurosa de ataques de Clickjacking.
+  - `X-Content-Type-Options: nosniff`: Prevención de MIME-sniffing.
+  - `Referrer-Policy: strict-origin-when-cross-origin`: Mitigación de fuga de datos en navegación cruzada.
+  - `X-XSS-Protection: 1; mode=block`: Activación del filtro XSS heredado para navegadores compatibles.
+  - `Permissions-Policy`: Restricción de capacidades del dispositivo (`camera=()`, `microphone=()`, `geolocation=()`, `payment=()`).
+  - `Cross-Origin-Opener-Policy: same-origin`: Aislamiento de contexto de navegación frente a ventanas emergentes.
+- **Ocultación de Huella Tecnológica (Anti-Fingerprinting):**
+  - Desactivación nativa en Express mediante `app.disable('x-powered-by')`.
+  - Eliminación forzada de la cabecera `X-Powered-By` en el middleware global (`res.removeHeader('X-Powered-By')`), evitando que escáneres identifiquen la pila tecnológica (Node.js/Express) en los puertos 80, 8080, 8085 y 8086.
+- **Bloqueo Proactivo de Escaneos y Ficheros Sensibles:**
+  - Middleware de inspección de rutas que intercepta de forma estricta cualquier intento de acceso a ficheros ocultos o confidenciales (`/.env*`, `/.git*`, `/.svn*`, `*.conf`, `*.bak`, `docker*`), respondiendo inmediatamente con **HTTP 403 Forbidden**.
+  - Intercepción proactiva de rutas de reconocimiento automatizado (`/swagger*`, `/actuator*`, `/api-docs*`, `/wp-*`) respondiendo con **HTTP 404 Not Found**.
+  - Configuración estricta de `dotfiles: 'deny'` en el servicio de archivos estáticos de Express.
+- **Control de Acceso y Autorización Reforzada (RBAC):**
+  - En OmniVision (`omnivision-ui`): requerimiento mandatorio de `requireAdminAuth` en endpoints de alto impacto: vaciado de evidencia Syslog (`/api/logs/clear`), consulta de logs Docker del host (`/api/docker/containers/:id/logs`), actualización de reglas IDS (`/api/suricata/update-rules`), inyección de alertas de prueba (`/api/test-alert`), y modificación de configuración (`/api/settings`, `/api/system/remote-host`).
+  - En Dashboard (`dashboard`): requerimiento de rol de administrador (`requireAdmin`) en la descarga/exportación de copias de seguridad (`/api/settings/export`) mediante token de sesión (`?token=...`), y `requireAuth` en la consulta de ajustes del sistema (`/api/settings`).
 - **Protección contra Fuerza Bruta:** Rate-limiting activo en el acceso de administración de OmniVision (5 intentos con bloqueo de 60s por IP) y comparación criptográfica de claves en tiempo constante (`crypto.timingSafeEqual`).
+- **Remediación de Dependencias Críticas (CVEs):** Actualización estricta de `express` a la versión `^4.21.2` en todos los proyectos (`cveradar`, `dashboard`, `domohub`, `omnivision`), mitigando vulnerabilidades conocidas en `path-to-regexp`, `body-parser` y `serve-static`.
+- **Privilegios de Red en Syslog (CIS-09):** Incorporación de la capability Linux `NET_BIND_SERVICE` en el contenedor `syslog-engine` de `docker-compose.yml` para garantizar que el proceso pueda enlazar el puerto estándar 514 (UDP/TCP) de forma confiable.
 - **Sanitización de Entradas en el Proxy Docker:** Validación exhaustiva con regex (`/^[a-zA-Z0-9_\-\.]+$/`) para identificadores de contenedores y archivos de backup, con codificación de parámetros (`encodeURIComponent`) y acotamiento del número de líneas de log solicitadas (1 a 2000).
 - **Límites de Carga Útil en APIs:** Parsers de Express configurados con topes de tamaño (`1mb` / `2mb`) para mitigar ataques de agotamiento de memoria.
 - **Límites de Hardware (`mem_limit` y `cpus`)**: Asignación de memoria física estricta junto a `NODE_OPTIONS=--max-old-space-size=...` en concordancia con el límite de Docker para garantizar la estabilidad del host.
@@ -272,6 +292,7 @@ Cada contenedor implementa directivas de producción estrictas en `docker-compos
 - **Imagen:** `balabit/syslog-ng:latest`.
 - **Contenedor:** `Syslog`.
 - **Límites:** `mem_limit: 384m`, `cpus: 1.0`.
+- **Seguridad:** `cap_add: [NET_BIND_SERVICE]` (enlace a puerto privilegiado 514 en Linux).
 - **Puertos:** `514:514/udp`, `514:514/tcp`.
 - **Montajes:**
   - `./omnivision/syslog-ng.conf:/etc/syslog-ng/syslog-ng.conf:ro`.
@@ -391,11 +412,14 @@ Para alimentar el stack Docker con telemetría en tiempo real desde el router pe
 add name="docker-omnivision" target=remote remote=192.168.250.118 remote-port=514 \
     src-address=192.168.250.1 bsd-syslog=yes syslog-facility=daemon syslog-severity=auto
 
-# Enviar eventos de firewall y advertencias críticas del sistema
+# Enviar eventos de firewall y advertencias críticas del sistema (Recomendación CIS-09)
 /system logging
 add action=docker-omnivision topics=firewall
-add action=docker-omnivision topics=warning
 add action=docker-omnivision topics=critical
+add action=docker-omnivision topics=error
+add action=docker-omnivision topics=warning
+add action=docker-omnivision topics=info
+add action=docker-omnivision topics=account
 
 # ==============================================================================
 # 2. CONFIGURACIÓN DEL PACKET STREAMING TZSP (SURICATA IDS)
@@ -420,20 +444,29 @@ set streaming-enabled=yes streaming-server=192.168.250.118:37008 filter-interfac
 - `POST /api/containers/:id/exec`: Ejecuta un comando dentro del contenedor (consola interactiva).
 - `POST /api/auth/login`: Autenticación de usuario con hash seguro.
 - `GET /api/auth/me`: Valida token de sesión actual.
-- `POST /api/database/backup`: Genera un volcado JSON comprimido de la base de datos MongoDB.
-- `GET /api/database/backups/:filename`: Descarga segura del archivo de backup.
-- `DELETE /api/database/backups/:filename`: Elimina el archivo de backup indicado.
+- `GET /api/settings`: Consulta de configuración general del sistema (requiere sesión activa con middleware `requireAuth`).
+- `POST /api/settings`: Modificación de configuración del Hub (requiere rol de administrador con `requireAdmin`).
+- `GET /api/settings/export`: Exportación descargable de la configuración y ajustes (requiere rol `requireAdmin` y token de autenticación válido vía query param o header).
+- `POST /api/settings/import`: Importación de copias de seguridad de ajustes (requiere `requireAdmin`).
+- `POST /api/database/backup`: Genera un volcado JSON comprimido de la base de datos MongoDB (requiere `requireAdmin`).
+- `GET /api/database/backups/:filename`: Descarga segura del archivo de backup (validación estricta de nombre de archivo contra path traversal).
+- `DELETE /api/database/backups/:filename`: Elimina el archivo de backup indicado (requiere `requireAdmin`).
 
 ### B. OmniVision SIEM (`:8080`)
 - `GET /api/health`: Endpoint estandarizado de salud (`status: "ok"`, `service: "jrdb_omnivision_ui"`, `uptime`).
 - `WS /ws/logs`: Conexión WebSocket para streaming bidireccional de registros Syslog y alertas IDS en tiempo real.
 - `POST /api/login`: Autenticación de administrador con protección de rate-limiting (máximo 5 intentos, bloqueo temporal de 60s por IP) y token de sesión TTL (24 horas).
-- `POST /api/test-alert`: Dispara una alerta de prueba de Suricata para validar los componentes de la interfaz.
-- `GET /api/docker/containers/:id/logs`: Consulta segura de logs con acotamiento de líneas.
-- `POST /api/docker/containers/:id/restart`: Reinicio seguro de contenedor (requiere autenticación admin).
+- `POST /api/logs/clear`: Vaciado y truncado físico del archivo de registros Syslog `router.log` (protegido estrictamente con middleware `requireAdminAuth` para prevenir alteración de evidencias forenses).
+- `GET /api/docker/containers/:id/logs`: Consulta segura de logs de contenedores Docker del host (protegido con `requireAdminAuth` y validación regex de identificador).
+- `POST /api/docker/containers/:id/restart`: Reinicio seguro de contenedor (requiere `requireAdminAuth`).
+- `POST /api/settings`: Actualización de parámetros y filtros de OmniVision (protegido con `requireAdminAuth`).
+- `POST /api/suricata/update-rules`: Descarga y compilación manual de reglas IDS de Suricata (protegido con `requireAdminAuth`).
+- `POST /api/test-alert`: Dispara una alerta de prueba de Suricata para validar los componentes de la interfaz (protegido con `requireAdminAuth`).
+- `POST /api/system/remote-host`: Configuración de URL y nodo remoto alternativo (protegido con `requireAdminAuth`).
 
 ### C. DomoHub Tapo (`:8085`)
 - `GET /api/health`: Retorna estado del microservicio, recuento de dispositivos y verificación de credenciales locales configuradas.
+- `GET /`: Servidor de aplicación SPA web. Cualquier ruta no coincidente responde con **HTTP 404 Not Found**, eliminando falsos positivos en escáneres de seguridad hacia `/admin`, `/swagger`, etc.
 - `GET /api/devices`: Lista de bombillas y enchufes con su estado de conexión local.
 - `POST /api/devices/:id/toggle`: Alterna el estado (On / Off).
 - `POST /api/devices/:id/color`: Modifica el color RGB o balance térmico de una bombilla L530:
@@ -505,6 +538,14 @@ En el directorio hermano `../Fase2` reside la suite corporativa de detección av
 - **n8n Automation Engine** en el puerto `5678` (HTTP).
 
 Ambos stacks han sido concebidos para convivir de manera armónica en el mismo anfitrión sin conflictos de puertos ni colisión de volúmenes. Para desplegar y gestionar la Fase 2, consulta la [Guía de Despliegue de Fase 2](../Fase2/GUIA_DESPLIEGUE.md).
+
+---
+
+## 10. Auditoría, Hardening & Remediación de Seguridad
+
+Para un análisis exhaustivo de las vulnerabilidades mitigadas, auditorías Red Team / Blue Team y pruebas de verificación técnica, consulte:
+- 📄 **[Informe Completo de Remediación de Seguridad (docs/INFORME_REMEDIACION_SEGURIDAD.md)](INFORME_REMEDIACION_SEGURIDAD.md)**: Detalle técnico de todos los hallazgos (endpoints securizados con `requireAdminAuth`, cabeceras CSP/OWASP, bloqueo de escaneos a `.env`/`.git`, actualización de Express a `^4.21.2` y capacidades de red de Syslog).
+- 📋 **[Registro y Seguimiento de Issue de Seguridad (docs/ISSUE_REMEDIACION_SEGURIDAD.md)](ISSUE_REMEDIACION_SEGURIDAD.md)**: Seguimiento estructurado del ciclo de vida del issue de seguridad para control de versiones y auditorías de cumplimiento.
 
 ---
 *Especificación técnica actualizada para la infraestructura JRDB Local Services.*

@@ -16,6 +16,8 @@ try {
 }
 
 const app = express();
+app.disable('x-powered-by');
+
 const PORT = process.env.PORT || 80;
 const DATA_DIR = path.join(__dirname, 'data');
 const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
@@ -32,12 +34,55 @@ const AUTH_SALT = 'jrdb_salt_sec_2026';
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 if (!fs.existsSync(BACKUPS_DIR)) fs.mkdirSync(BACKUPS_DIR, { recursive: true });
 
-// Cabeceras de seguridad HTTP & CORS
+// Definición de Content-Security-Policy (CSP) robusta
+const CSP_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com",
+  "font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com data:",
+  "img-src 'self' data: https: blob:",
+  "connect-src 'self' ws: wss: http: https:",
+  "frame-ancestors 'self'",
+  "base-uri 'self'",
+  "form-action 'self'"
+].join('; ');
+
+// Cabeceras de seguridad HTTP globales (Hardening CIS / OWASP)
 app.use((req, res, next) => {
+  res.removeHeader('X-Powered-By');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('X-XSS-Protection', '1; mode=block');
+  res.setHeader('Content-Security-Policy', CSP_POLICY);
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  next();
+});
+
+// Middleware de bloqueo proactivo contra escaneos y exposición de secretos (.env, .git, actuator, swagger)
+app.use((req, res, next) => {
+  const normPath = decodeURIComponent(req.path || '').toLowerCase();
+  if (
+    normPath.startsWith('/.') ||
+    normPath.includes('/.') ||
+    normPath.includes('.env') ||
+    normPath.includes('.git') ||
+    normPath.includes('.svn') ||
+    normPath.includes('.bak') ||
+    normPath.includes('.conf') ||
+    normPath.includes('docker')
+  ) {
+    return res.status(403).json({ success: false, error: 'Acceso prohibido al recurso solicitado.' });
+  }
+  if (
+    normPath.includes('swagger') ||
+    normPath.includes('actuator') ||
+    normPath.includes('api-docs') ||
+    normPath.startsWith('/wp-')
+  ) {
+    return res.status(404).json({ success: false, error: 'Recurso no encontrado.' });
+  }
   next();
 });
 
@@ -45,7 +90,8 @@ app.use(cors());
 app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname, 'public'), {
   maxAge: '15m',
-  etag: true
+  etag: true,
+  dotfiles: 'deny'
 }));
 
 // -----------------------------------------------------------------------------
@@ -87,17 +133,22 @@ function verifyToken(token) {
 
 function initLocalUsersFallback() {
   if (!fs.existsSync(USERS_FILE)) {
+    const defaultPassword = process.env.ADMIN_DEFAULT_PASSWORD || 'admin';
     const defaultUsers = [
       {
         username: 'admin',
-        password_hash: hashPassword('admin'),
+        password_hash: hashPassword(defaultPassword),
         role: 'admin',
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString()
       }
     ];
     fs.writeFileSync(USERS_FILE, JSON.stringify(defaultUsers, null, 2));
-    console.log('🌱 [Auth Local] Usuario predeterminado sembrado: admin / admin (rol: admin)');
+    if (defaultPassword === 'admin') {
+      console.warn('⚠️ [ALERTA DE SEGURIDAD] Contraseña inicial sembrada: admin / admin. Cambie esta clave de inmediato en el panel o defina ADMIN_DEFAULT_PASSWORD.');
+    } else {
+      console.log('🌱 [Auth Local] Usuario admin sembrado con contraseña configurada vía entorno.');
+    }
   }
 }
 
@@ -1701,8 +1752,7 @@ app.get('/api/remote', requireAuth, async (req, res) => {
 });
 
 // Settings Endpoints
-// Settings Endpoints
-app.get('/api/settings', (req, res) => {
+app.get('/api/settings', requireAuth, (req, res) => {
   res.json({ success: true, settings });
 });
 
@@ -1717,7 +1767,7 @@ app.post('/api/settings', requireAdmin, (req, res) => {
 });
 
 // Export Settings as JSON backup
-app.get('/api/settings/export', (req, res) => {
+app.get('/api/settings/export', requireAdmin, (req, res) => {
   const exportPayload = {
     app: "JRDB Operations Hub",
     version: "2.0",

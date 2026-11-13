@@ -14,6 +14,8 @@ try {
 }
 
 const app = express();
+app.disable('x-powered-by');
+
 const PORT = process.env.PORT || 80;
 const DATA_DIR = path.join(__dirname, 'data');
 const LOCAL_CACHE_FILE = path.join(DATA_DIR, 'cves_cache.json');
@@ -22,12 +24,57 @@ const MONGO_URL = process.env.MONGO_URL || 'mongodb://DB:27017/cve_radar';
 
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 
-// Cabeceras de seguridad HTTP
+// Definición de Content-Security-Policy (CSP) robusta
+const CSP_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com",
+  "font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com data:",
+  "img-src 'self' data: https: blob:",
+  "connect-src 'self' http: https:",
+  "frame-ancestors 'self'",
+  "base-uri 'self'",
+  "form-action 'self'"
+].join('; ');
+
+// Cabeceras de seguridad HTTP globales (Hardening CIS / OWASP)
 app.use((req, res, next) => {
+  res.removeHeader('X-Powered-By');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('X-XSS-Protection', '1; mode=block');
+  res.setHeader('Content-Security-Policy', CSP_POLICY);
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  next();
+});
+
+// Middleware de bloqueo proactivo contra escaneos y exposición de secretos (.env, .git, actuator, swagger)
+app.use((req, res, next) => {
+  const normPath = decodeURIComponent(req.path || '').toLowerCase();
+  if (
+    normPath.startsWith('/.') ||
+    normPath.includes('/.') ||
+    normPath.includes('.env') ||
+    normPath.includes('.git') ||
+    normPath.includes('.svn') ||
+    normPath.includes('.bak') ||
+    normPath.includes('.conf') ||
+    normPath.includes('docker')
+  ) {
+    return res.status(403).json({ success: false, error: 'Acceso prohibido al recurso solicitado.' });
+  }
+  if (
+    normPath.includes('swagger') ||
+    normPath.includes('actuator') ||
+    normPath.includes('api-docs') ||
+    normPath.startsWith('/wp-') ||
+    normPath.startsWith('/admin') ||
+    normPath.startsWith('/dashboard')
+  ) {
+    return res.status(404).json({ success: false, error: 'Recurso no encontrado.' });
+  }
   next();
 });
 
@@ -35,7 +82,8 @@ app.use(cors());
 app.use(express.json({ limit: '1mb' }));
 app.use(express.static(path.join(__dirname, 'public'), {
   maxAge: '5m',
-  etag: true
+  etag: true,
+  dotfiles: 'deny'
 }));
 
 // Standardized Healthcheck Endpoint
@@ -983,6 +1031,11 @@ app.post('/api/sync', async (req, res) => {
   }
   syncFeeds().catch(console.error);
   res.json({ success: true, message: 'Sincronización de vulnerabilidades iniciada en segundo plano.' });
+});
+
+// Manejador 404 para rutas no encontradas
+app.use((req, res) => {
+  res.status(404).json({ success: false, error: 'Recurso no encontrado' });
 });
 
 // -----------------------------------------------------------------------------

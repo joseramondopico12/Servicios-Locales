@@ -89,8 +89,8 @@ Ideal para tablets montadas en pared, monitores secundarios o pantallas de sala 
 
 ### Copias de Seguridad (Backups DB)
 El botón **Backups DB** en la cabecera abre el gestor de respaldos de MongoDB:
-- **Generar Backup:** Crea instantáneamente un volcado JSON comprimido con todas las configuraciones, logs, historiales y usuarios.
-- **Descargar:** Descarga el volcado a tu equipo local.
+- **Generar Backup:** Crea instantáneamente un volcado JSON comprimido con todas las configuraciones, logs, historiales y usuarios (requiere permisos de administrador).
+- **Descargar:** Descarga el volcado a tu equipo local. Por motivos de seguridad (control de acceso RBAC), la descarga requiere una sesión activa de administrador (`token` verificado).
 - **Eliminar:** Limpia copias de seguridad antiguas para ahorrar espacio.
 
 ---
@@ -103,7 +103,13 @@ El botón **Backups DB** en la cabecera abre el gestor de respaldos de MongoDB:
 
 ### Autenticación Segura y Protección contra Fuerza Bruta
 - Para acceder a las funciones avanzadas y reiniciar servicios, introduce la contraseña de administrador definida en tu archivo `.env`.
-- **Protección Activa:** El sistema bloquea automáticamente la IP durante 60 segundos si se registran más de **5 intentos fallidos**, protegiendo la plataforma frente a ataques de diccionario o fuerza bruta.
+- **Protección Activa de Endpoints Administrativos:** Por motivos de seguridad y preservación de evidencia forense, las siguientes operaciones requieren obligatoriamente una sesión autenticada de administrador (`requireAdminAuth`):
+  - 🗑️ **Limpieza de Registros:** Truncado del fichero activo de logs MikroTik (`POST /api/logs/clear`).
+  - 🔄 **Actualización de Reglas IDS:** Descarga y recarga de reglas Suricata (`POST /api/suricata/update-rules`).
+  - ⚠️ **Inyección de Alertas de Prueba:** Emisión de eventos simulados (`POST /api/test-alert`).
+  - 🐳 **Consulta de Logs Docker:** Inspección de registros del daemon Docker del host (`GET /api/docker/containers/:id/logs`).
+  - ⚙️ **Ajustes y Nodo Remoto:** Modificación de parámetros del sistema y conmutación a host remoto (`POST /api/settings`, `POST /api/system/remote-host`).
+- **Defensa contra Fuerza Bruta:** El sistema bloquea automáticamente la IP durante 60 segundos si se registran más de **5 intentos fallidos**, protegiendo la plataforma frente a ataques de diccionario o fuerza bruta.
 - Los tokens de sesión se gestionan con expiración automática (TTL de 24 horas).
 
 ### Streaming de Logs MikroTik en Tiempo Real
@@ -233,6 +239,12 @@ Tras editar `.env`, aplica los cambios con:
 ```bash
 docker compose up -d
 ```
+
+### ¿Por qué obtengo un error 403 Forbidden o 404 al solicitar ciertas rutas?
+El ecosistema incorpora un escudo defensivo proactivo contra escaneos y reconocimiento no autorizado:
+- Las peticiones hacia ficheros ocultos o confidenciales (`/.env`, `/.git`, `*.conf`, `*.bak`, `docker*`) son interceptadas y bloqueadas de inmediato con un **HTTP 403 Forbidden**.
+- Las rutas de escáneres habituales (`/swagger*`, `/actuator*`, `/wp-*`, `/admin`) son rechazadas con **HTTP 404 Not Found**.
+- Las rutas del frontend SPA en DomoHub están acotadas a la raíz (`/`), retornando 404 estricto para rutas no existentes.
 
 ### ¿El stack consume muchos recursos en mi equipo?
 No. Cada contenedor tiene techos estrictos de CPU y memoria física en `docker-compose.yml`. El consumo conjunto promedio de todo el ecosistema en reposo es inferior a 450 MB de memoria RAM.
