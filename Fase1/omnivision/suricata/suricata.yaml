@@ -13,7 +13,7 @@ vars:
     DNS_SERVERS: "$HOME_NET"
 
   port-groups:
-    HTTP_PORTS: "80,8080,8085,8000"
+    HTTP_PORTS: "80,8080,8000"
     SHELLCODE_PORTS: "!80"
     ORACLE_PORTS: 1521
     SSH_PORTS: 22

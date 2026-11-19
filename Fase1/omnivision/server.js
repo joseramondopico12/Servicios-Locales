@@ -108,7 +108,10 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'omnivision2026';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || (() => {
+  console.warn('⚠️ [ALERTA DE SEGURIDAD] ADMIN_PASSWORD no definido en entorno; generando clave efímera.');
+  return crypto.randomBytes(24).toString('hex');
+})();
 const activeTokens = new Map(); // token -> expiresAt (TTL 24h)
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -767,8 +770,7 @@ async function getDockerContainersDetailed() {
       { id: 'syslog_eng', name: 'Syslog', image: 'balabit/syslog-ng:latest', state: 'running', status: 'Up (Syslog 514 UDP/TCP)', ports: '514:514/udp, 514:514/tcp', cpu_percent: 0.2, memory_used_mb: 32.1, memory_limit_mb: 4096, memory_percent: 0.8, net_rx_mb: 4.8, net_tx_mb: 0.1 },
       { id: 'omnivision_db', name: 'DB', image: 'mongo:6.0', state: 'running', status: 'Up (MongoDB)', ports: '27017:27017', cpu_percent: 0.4, memory_used_mb: 145.0, memory_limit_mb: 4096, memory_percent: 3.5, net_rx_mb: 0.5, net_tx_mb: 0.5 },
       { id: 'stremio_srv', name: 'Stremio', image: 'stremio/server:latest', state: 'running', status: 'Up (Puerto 11470)', ports: '11470:11470', cpu_percent: 0.1, memory_used_mb: 78.2, memory_limit_mb: 4096, memory_percent: 1.9, net_rx_mb: 0.1, net_tx_mb: 0.1 },
-      { id: 'dashboard_ui', name: 'dashboard', image: 'jrdb_dashboard:latest', state: 'running', status: 'Up (Dashboard)', ports: '80:80', cpu_percent: 0.3, memory_used_mb: 48.2, memory_limit_mb: 2048, memory_percent: 2.3, net_rx_mb: 2.1, net_tx_mb: 3.4 },
-      { id: 'domo_hub', name: 'DomoHub', image: 'jrdb_domohub_ui:latest', state: 'running', status: 'Up (DomoHub)', ports: '8085:80', cpu_percent: 0.2, memory_used_mb: 45.0, memory_limit_mb: 256, memory_percent: 1.1, net_rx_mb: 0.4, net_tx_mb: 0.4 }
+      { id: 'dashboard_ui', name: 'dashboard', image: 'jrdb_dashboard:latest', state: 'running', status: 'Up (Dashboard)', ports: '80:80', cpu_percent: 0.3, memory_used_mb: 48.2, memory_limit_mb: 2048, memory_percent: 2.3, net_rx_mb: 2.1, net_tx_mb: 3.4 }
     ];
   }
 }
@@ -791,7 +793,7 @@ app.get('/api/system/metrics', async (req, res) => {
 });
 
 // Remote Host (IPTV VM) Query Endpoint
-app.get('/api/system/remote', async (req, res) => {
+app.get('/api/system/remote', requireAdminAuth, async (req, res) => {
   const remoteUrl = req.query.url || appSettings.remoteHostUrl;
   if (!remoteUrl) {
     return res.status(400).json({ success: false, error: 'URL del host remoto no configurada' });
@@ -800,6 +802,15 @@ app.get('/api/system/remote', async (req, res) => {
   try {
     const cleanUrl = remoteUrl.replace(/\/+$/, '');
     const urlObj = new URL(`${cleanUrl}/api/status/metrics`);
+
+    if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') {
+      return res.status(400).json({ success: false, error: 'Protocolo no permitido. Solo http: o https:' });
+    }
+    const hostnameLower = urlObj.hostname.toLowerCase();
+    const forbiddenHosts = ['169.254.169.254', 'metadata.google.internal', 'metadata', 'instance-data'];
+    if (forbiddenHosts.includes(hostnameLower) || hostnameLower.endsWith('.internal')) {
+      return res.status(403).json({ success: false, error: 'Destino no permitido por directiva de seguridad SSRF' });
+    }
     
     const requestOptions = {
       hostname: urlObj.hostname,

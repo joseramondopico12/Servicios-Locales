@@ -28,7 +28,10 @@ const HOST_PROC = process.env.HOST_PROC || '/proc';
 const HOST_SYS = process.env.HOST_SYS || '/sys';
 const MONGO_URL = process.env.MONGO_URL || 'mongodb://DB:27017/jrdb_dashboard';
 
-const AUTH_SECRET = process.env.AUTH_SECRET || 'jrdb_hub_sec_key_2026_98df71';
+const AUTH_SECRET = process.env.AUTH_SECRET || (() => {
+  console.warn('⚠️ [ALERTA DE SEGURIDAD] AUTH_SECRET no definido en entorno; generando secreto efímero.');
+  return crypto.randomBytes(32).toString('hex');
+})();
 const AUTH_SALT = 'jrdb_salt_sec_2026';
 
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -121,7 +124,9 @@ function verifyToken(token) {
   if (parts.length !== 2) return null;
   const [payloadBase64, signature] = parts;
   const expectedSig = crypto.createHmac('sha256', AUTH_SECRET).update(payloadBase64).digest('base64url');
-  if (signature !== expectedSig) return null;
+  const sigBuf = Buffer.from(signature, 'utf8');
+  const expBuf = Buffer.from(expectedSig, 'utf8');
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
   try {
     const payload = JSON.parse(Buffer.from(payloadBase64, 'base64url').toString('utf8'));
     if (payload.exp && Date.now() > payload.exp) return null;
@@ -390,7 +395,9 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(401).json({ success: false, error: 'Credenciales inválidas' });
     }
     const inputHash = hashPassword(password);
-    if (user.password_hash !== inputHash) {
+    const storedBuf = Buffer.from(String(user.password_hash || ''), 'utf8');
+    const inputBuf = Buffer.from(inputHash, 'utf8');
+    if (storedBuf.length !== inputBuf.length || !crypto.timingSafeEqual(storedBuf, inputBuf)) {
       recordFailedLogin(clientIp);
       return res.status(401).json({ success: false, error: 'Credenciales inválidas' });
     }
@@ -552,30 +559,6 @@ let settings = {
       btnText: "Abrir Stremio",
       openTarget: "_blank",
       description: "Motor multimedia local y servidor torrent Stremio.",
-      enabled: true
-    },
-    {
-      id: "domohub",
-      name: "DomoHub Tapo",
-      category: "Domótica & IoT",
-      icon: "lightbulb",
-      port: 8085,
-      path: "/",
-      btnText: "Abrir DomoHub",
-      openTarget: "_blank",
-      description: "Control domótico local y telemetría de bombillas Tapo L530 y enchufes P100 (KLAP).",
-      enabled: true
-    },
-    {
-      id: "cveradar",
-      name: "JRDB VulnRadar",
-      category: "Ciberseguridad & Atajos iOS",
-      icon: "shield-halved",
-      port: 8086,
-      path: "/",
-      btnText: "Abrir Radar",
-      openTarget: "_blank",
-      description: "Inteligencia de vulnerabilidades CVE, alertas CISA KEV y boletín de audio diario para Siri.",
       enabled: true
     },
     {
@@ -1056,9 +1039,7 @@ async function getDetailedDockerContainers() {
       { id: 'omnivision_ui', full_id: 'omnivision_ui', name: 'Omnivision', image: 'jrdb_omnivision_ui:latest', state: 'running', status: 'Up (Puerto 8080 Activo)', ports: '8080:80', cpu_percent: 0.6, memory_used_mb: 85.4, memory_limit_mb: 4096, memory_percent: 2.1, net_rx_mb: 1.2, net_tx_mb: 2.4 },
       { id: 'syslog_eng', full_id: 'syslog_eng', name: 'Syslog', image: 'balabit/syslog-ng:latest', state: 'running', status: 'Up (Syslog 514 UDP/TCP)', ports: '514:514/udp, 514:514/tcp', cpu_percent: 0.2, memory_used_mb: 32.1, memory_limit_mb: 4096, memory_percent: 0.8, net_rx_mb: 4.8, net_tx_mb: 0.1 },
       { id: 'omnivision_db', full_id: 'omnivision_db', name: 'DB', image: 'mongo:6.0', state: 'running', status: 'Up (MongoDB Saludable)', ports: '27017:27017', cpu_percent: 0.4, memory_used_mb: 145.0, memory_limit_mb: 4096, memory_percent: 3.5, net_rx_mb: 0.5, net_tx_mb: 0.5 },
-      { id: 'stremio_srv', full_id: 'stremio_srv', name: 'Stremio', image: 'stremio/server:latest', state: 'running', status: 'Up (Puerto 11470)', ports: '11470:11470', cpu_percent: 0.1, memory_used_mb: 52.0, memory_limit_mb: 2048, memory_percent: 2.5, net_rx_mb: 0.8, net_tx_mb: 0.8 },
-      { id: 'domo_hub', full_id: 'domo_hub', name: 'DomoHub', image: 'jrdb_domohub_ui:latest', state: 'running', status: 'Up (Puerto 8085)', ports: '8085:80', cpu_percent: 0.2, memory_used_mb: 45.0, memory_limit_mb: 256, memory_percent: 1.1, net_rx_mb: 0.4, net_tx_mb: 0.4 },
-      { id: 'cve_radar', full_id: 'cve_radar', name: 'CVE_Radar', image: 'jrdb_cve_radar:latest', state: 'running', status: 'Up (Puerto 8086)', ports: '8086:80', cpu_percent: 0.1, memory_used_mb: 42.0, memory_limit_mb: 384, memory_percent: 1.0, net_rx_mb: 0.2, net_tx_mb: 0.2 }
+      { id: 'stremio_srv', full_id: 'stremio_srv', name: 'Stremio', image: 'stremio/server:latest', state: 'running', status: 'Up (Puerto 11470)', ports: '11470:11470', cpu_percent: 0.1, memory_used_mb: 52.0, memory_limit_mb: 2048, memory_percent: 2.5, net_rx_mb: 0.8, net_tx_mb: 0.8 }
     ];
   }
 }
@@ -1902,8 +1883,6 @@ const KNOWN_PORT_CATALOG = {
   443: { name: 'HTTPS Secure Web Server', service: 'SSL/TLS Web', proto: 'TCP', isHttp: true },
   8080: { name: 'OmniVision Syslog Hub (Web UI)', service: 'Auditoría & Syslog UI', proto: 'TCP', isHttp: true },
   8082: { name: 'Servidor / VM Remota API', service: 'Metrics & Status Daemon', proto: 'TCP', isHttp: true },
-  8085: { name: 'DomoHub Tapo Domótica (Web UI)', service: 'Control Domótico KLAP L530/P100', proto: 'TCP', isHttp: true },
-  8086: { name: 'JRDB VulnRadar & Siri API', service: 'Inteligencia de Amenazas CVE', proto: 'TCP', isHttp: true },
   11470: { name: 'Stremio Streaming Engine', service: 'Servidor Multimedia Torrent', proto: 'TCP', isHttp: true },
   27017: { name: 'MongoDB Database', service: 'Almacén NoSQL OmniVision', proto: 'TCP', isHttp: false },
   514: { name: 'Syslog Network Daemon (UDP/TCP)', service: 'Receptor de Logs RouterOS', proto: 'TCP/UDP', isHttp: false },
@@ -1919,7 +1898,7 @@ const KNOWN_PORT_CATALOG = {
 
 app.get('/api/system/ports', async (req, res) => {
   try {
-    const candidatePortsSet = new Set([80, 443, 8080, 8082, 8085, 8086, 11470, 27017, 514, 22, 53, 3000, 9000]);
+    const candidatePortsSet = new Set([80, 443, 8080, 8082, 11470, 27017, 514, 22, 53, 3000, 9000]);
 
     // Añadir puertos definidos en las aplicaciones del dashboard
     for (const a of settings.apps || []) {

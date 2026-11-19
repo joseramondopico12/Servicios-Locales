@@ -35,10 +35,7 @@ stremio-cache/
 .stremio-server/
 
 # Datos dinámicos locales y configuraciones personales de dispositivos
-domohub/data/devices.json
-domohub/data/config.json
 dashboard/data/
-cveradar/data/
 
 # Registros temporales de Suricata
 omnivision/suricata/fast.log

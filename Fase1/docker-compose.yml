@@ -27,7 +27,7 @@ services:
       - HOST_PROC=/host/proc
       - HOST_SYS=/host/sys
       - MONGO_URL=mongodb://DB:27017/jrdb_dashboard
-      - AUTH_SECRET=${AUTH_SECRET:-jrdb_hub_sec_key_2026_98df71}
+      - AUTH_SECRET=${AUTH_SECRET:?AUTH_SECRET is required in .env}
       - ROUTER_IP=${ROUTER_IP:-192.168.1.1}
       - ROUTER_LABEL=${ROUTER_LABEL:-Router Gateway}
       - REMOTE_HOST_URL=${REMOTE_HOST_URL:-}
@@ -104,7 +104,7 @@ services:
       - LOG_FILE=/var/log/syslog/router.log
       - MONGO_URL=mongodb://DB:27017/omnivision
       - SURICATA_CONTAINER_NAME=Suricata_IDS
-      - ADMIN_PASSWORD=${OMNIVISION_ADMIN_PASSWORD:-AdminPass2026!}
+      - ADMIN_PASSWORD=${OMNIVISION_ADMIN_PASSWORD:?OMNIVISION_ADMIN_PASSWORD is required in .env}
       - TZ=${TZ:-Europe/Madrid}
     volumes:
       - omnivision_logs:/var/log/syslog
@@ -222,88 +222,8 @@ services:
           - stremio_streaming_server
 
   # -------------------------------------------------------------------------
-  # DOMOHUB - DOMÓTICA & CONTROL LOCAL TAPO (Puerto 8085)
+  # VOLUMENES Y REDES
   # -------------------------------------------------------------------------
-  domo-hub:
-    build:
-      context: ./domohub
-      dockerfile: Dockerfile
-    image: jrdb_domohub_ui:latest
-    container_name: DomoHub
-    restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
-    mem_limit: 384m
-    cpus: 0.5
-    ports:
-      - "8085:80"
-    environment:
-      - PORT=80
-      - NODE_OPTIONS=--max-old-space-size=256
-      - TZ=Europe/Madrid
-      - TAPO_EMAIL=${TAPO_EMAIL:-}
-      - TAPO_PASSWORD=${TAPO_PASSWORD:-}
-    volumes:
-      - ./domohub/data:/app/data
-      - ./domohub/public:/app/public
-      - ./domohub/server.js:/app/server.js
-      - ./domohub/tapo-client.js:/app/tapo-client.js
-      - /etc/localtime:/etc/localtime:ro
-    healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:80/api/health || exit 1"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 15s
-    logging: *default-logging
-    networks:
-      servicios_net:
-        aliases:
-          - DomoHub
-          - domo-hub
-          - domo_hub
-
-  # -------------------------------------------------------------------------
-  # JRDB CVE RADAR & IOS SHORTCUTS INTELLIGENCE (Puerto 8086)
-  # -------------------------------------------------------------------------
-  cve-radar:
-    build:
-      context: ./cveradar
-      dockerfile: Dockerfile
-    image: jrdb_cve_radar:latest
-    container_name: CVE_Radar
-    restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
-    mem_limit: 768m
-    cpus: 1.0
-    ports:
-      - "8086:80"
-    environment:
-      - PORT=80
-      - NODE_OPTIONS=--max-old-space-size=512
-      - MONGO_URL=mongodb://DB:27017/cve_radar
-      - USER_NAME=${USER_NAME:-Administrador}
-      - TZ=${TZ:-Europe/Madrid}
-    volumes:
-      - ./cveradar/data:/app/data
-      - /etc/localtime:/etc/localtime:ro
-    depends_on:
-      db:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:80/api/health || exit 1"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 15s
-    logging: *default-logging
-    networks:
-      servicios_net:
-        aliases:
-          - CVE_Radar
-          - cve-radar
-
 volumes:
   omnivision_logs:
     driver: local

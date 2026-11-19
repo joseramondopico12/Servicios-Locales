@@ -1,5 +1,5 @@
 # MikroVision Syslog Visualizer - Node.js Alpine Container
-FROM node:18-alpine
+FROM node:20-alpine
 
 # Working directory
 WORKDIR /app
