@@ -54,7 +54,7 @@
 
   <!-- 5. Conexión de Usuario VPN (Nivel 7) -->
   <rule id="100080" level="7">
-    <match>connected|wireguard: peer</match>
+    <regex>\b(?:ovpn|l2tp|sstp|pptp|ipsec|wireguard).*\bconnected\b|wireguard: peer</regex>
     <description>MikroTik: Conexión de usuario establecida por VPN</description>
     <group>vpn,mikrotik,connection,</group>
   </rule>

@@ -73,14 +73,14 @@ document.addEventListener('DOMContentLoaded', () => {
   let authToken = localStorage.getItem('omnivision_token') || '';
 
   if (authToken) {
-    // Attempt auto-login if token exists
-    doLogin(authToken, true);
+    // Validar token almacenado mediante /api/auth/me sin consumir intentos de login
+    verifyStoredSession();
   }
 
   loginForm.addEventListener('submit', (e) => {
     e.preventDefault();
     const pwd = loginPassword.value;
-    doLogin(pwd, false);
+    doLogin(pwd);
   });
 
   function initMap() {
@@ -97,6 +97,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   const geoIpCache = {};
+  let appSettings = {};
 
   async function plotIpOnMap(ip, severity) {
     if (!worldMap || !ip || ip.startsWith('192.168.') || ip.startsWith('10.') || ip.match(/^172\.(1[6-9]|2[0-9]|3[0-1])\./)) return;
@@ -144,9 +145,38 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function doLogin(password, isAuto) {
+  function startAuthenticatedApp() {
+    loginModal.classList.remove('active');
+    mainApp.style.display = 'flex';
+    initMap();
+    fetchSettings();
+    fetchInitialLogs();
+    fetchSuricataRulesStatus();
+    connectWebSocket();
+  }
+
+  function verifyStoredSession() {
+    fetch('/api/auth/me', {
+      headers: { 'Authorization': `Bearer ${authToken}` }
+    })
+    .then(res => res.ok ? res.json() : { success: false })
+    .then(data => {
+      if (data && data.success) {
+        startAuthenticatedApp();
+      } else {
+        localStorage.removeItem('omnivision_token');
+        authToken = '';
+      }
+    })
+    .catch(() => {
+      localStorage.removeItem('omnivision_token');
+      authToken = '';
+    });
+  }
+
+  function doLogin(password) {
     const btn = document.getElementById('btnLogin');
-    if(btn) btn.textContent = 'Verificando...';
+    if (btn) btn.textContent = 'Verificando...';
     
     fetch('/api/login', {
       method: 'POST',
@@ -158,28 +188,18 @@ document.addEventListener('DOMContentLoaded', () => {
       if (data.success) {
         authToken = data.token;
         localStorage.setItem('omnivision_token', authToken);
-        loginModal.classList.remove('active');
-        mainApp.style.display = 'flex';
-        
-        // Start app
-        initMap();
-        fetchSettings();
-        fetchInitialLogs();
-        connectWebSocket();
+        loginError.textContent = '';
+        if (btn) btn.textContent = 'Desbloquear Panel';
+        startAuthenticatedApp();
       } else {
-        if (!isAuto) {
-          loginError.textContent = 'Contraseña incorrecta';
-          if(btn) btn.textContent = 'Desbloquear Panel';
-          loginPassword.value = '';
-        } else {
-          localStorage.removeItem('omnivision_token');
-          authToken = '';
-        }
+        loginError.textContent = data.error || 'Contraseña incorrecta';
+        if (btn) btn.textContent = 'Desbloquear Panel';
+        loginPassword.value = '';
       }
     })
     .catch(err => {
-      if (!isAuto) loginError.textContent = 'Error de conexión al servidor';
-      if(btn) btn.textContent = 'Desbloquear Panel';
+      loginError.textContent = 'Error de conexión al servidor';
+      if (btn) btn.textContent = 'Desbloquear Panel';
     });
   }
 
@@ -388,9 +408,115 @@ document.addEventListener('DOMContentLoaded', () => {
         updateCharts();
       }
       updateTopAttackers();
+      updateMikroTikTelemetry();
     } catch (err) {
       console.error('Charts or Attackers failed to update:', err);
     }
+  }
+
+  function formatShortTime(ts) {
+    if (!ts) return '--';
+    const d = new Date(ts);
+    if (isNaN(d.getTime())) return '--';
+    return d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  }
+
+  function updateMikroTikTelemetry() {
+    let latestNetwatch = null;
+    let netwatchDrops = 0;
+    let latestHealth = null;
+    let latestWanIp = null;
+    let wanIpChanges = 0;
+    let iiotBlockCount = 0;
+    let mgmtDeniedCount = 0;
+    let latestIiotTs = null;
+
+    for (let i = 0; i < logsStore.length; i++) {
+      const log = logsStore[i];
+      const tel = log.telemetry;
+      if (!tel || !tel.type) continue;
+
+      if (tel.type === 'netwatch_wan') {
+        if (!latestNetwatch) latestNetwatch = log;
+        if (tel.status === 'down') netwatchDrops++;
+      } else if (tel.type === 'mk_health') {
+        if (!latestHealth) latestHealth = log;
+      } else if (tel.type === 'wan_ip_change') {
+        if (!latestWanIp) latestWanIp = log;
+        wanIpChanges++;
+      } else if (tel.type === 'iiot_block') {
+        iiotBlockCount++;
+        if (!latestIiotTs) latestIiotTs = log.timestamp;
+      } else if (tel.type === 'mgmt_denied') {
+        mgmtDeniedCount++;
+        if (!latestIiotTs) latestIiotTs = log.timestamp;
+      }
+    }
+
+    // 1. Netwatch DIGI
+    const elWanStatus = document.getElementById('telWanStatus');
+    const elWanTarget = document.getElementById('telWanTarget');
+    const elWanDrops = document.getElementById('telWanDrops');
+    const elWanUpdated = document.getElementById('telWanUpdated');
+    if (elWanStatus) {
+      elWanStatus.classList.remove('up', 'down', 'unknown');
+      if (latestNetwatch && latestNetwatch.telemetry) {
+        const st = latestNetwatch.telemetry.status;
+        if (st === 'up') {
+          elWanStatus.textContent = 'ONLINE (UP)';
+          elWanStatus.classList.add('up');
+        } else if (st === 'down') {
+          elWanStatus.textContent = 'CAÍDA (DOWN)';
+          elWanStatus.classList.add('down');
+        } else {
+          elWanStatus.textContent = String(st || 'DESCONOCIDO').toUpperCase();
+          elWanStatus.classList.add('unknown');
+        }
+        if (elWanTarget) elWanTarget.textContent = `Sonda ${latestNetwatch.telemetry.target || '1.1.1.1'} (30s)`;
+        if (elWanUpdated) elWanUpdated.textContent = formatShortTime(latestNetwatch.timestamp);
+      } else {
+        elWanStatus.textContent = 'SIN DATOS';
+        elWanStatus.classList.add('unknown');
+      }
+      if (elWanDrops) elWanDrops.textContent = String(netwatchDrops);
+    }
+
+    // 2. MK-HEALTH
+    const elCpu = document.getElementById('telHealthCpu');
+    const elMem = document.getElementById('telHealthMem');
+    const elDisk = document.getElementById('telHealthDisk');
+    const elUptime = document.getElementById('telHealthUptime');
+    const elBl = document.getElementById('telHealthBlacklist');
+    const elHealthUpdated = document.getElementById('telHealthUpdated');
+    if (latestHealth && latestHealth.telemetry) {
+      const h = latestHealth.telemetry;
+      if (elCpu) elCpu.textContent = h.cpu || '--';
+      if (elMem) elMem.textContent = h.freeMem || '--';
+      if (elDisk) elDisk.textContent = h.freeDisk || '--';
+      if (elUptime) elUptime.textContent = h.uptime || '--';
+      if (elBl) elBl.textContent = h.blacklistCount !== null && h.blacklistCount !== undefined ? `BL: ${h.blacklistCount} IPs` : 'BL: --';
+      if (elHealthUpdated) elHealthUpdated.textContent = formatShortTime(latestHealth.timestamp);
+    }
+
+    // 3. WAN-IP-CHANGE
+    const elWanCurr = document.getElementById('telWanCurrentIp');
+    const elWanOld = document.getElementById('telWanOldIp');
+    const elWanChanges = document.getElementById('telWanIpChanges');
+    const elWanIpUpdated = document.getElementById('telWanIpUpdated');
+    if (elWanChanges) elWanChanges.textContent = `${wanIpChanges} cambio${wanIpChanges === 1 ? '' : 's'}`;
+    if (latestWanIp && latestWanIp.telemetry) {
+      if (elWanCurr) elWanCurr.textContent = latestWanIp.telemetry.newIp || '--';
+      if (elWanOld) elWanOld.textContent = latestWanIp.telemetry.oldIp || '--';
+      if (elWanIpUpdated) elWanIpUpdated.textContent = formatShortTime(latestWanIp.timestamp);
+    }
+
+    // 4. IIOT-BLOCK & MGMT-DENIED
+    const elIiotCount = document.getElementById('telIiotBlockCount');
+    const elMgmtCount = document.getElementById('telMgmtDeniedCount');
+    const elIiotUpdated = document.getElementById('telIiotUpdated');
+    if (elIiotCount) elIiotCount.textContent = String(iiotBlockCount);
+    if (elMgmtCount) elMgmtCount.textContent = String(mgmtDeniedCount);
+    if (elIiotUpdated && latestIiotTs) elIiotUpdated.textContent = formatShortTime(latestIiotTs);
   }
 
   function triggerPulse(type) {
@@ -646,6 +772,8 @@ document.addEventListener('DOMContentLoaded', () => {
                         (log.topics && (log.topics.includes('ids') || log.topics.includes('suricata'))) || 
                         (log.vendor && log.vendor.toLowerCase().includes('suricata'));
           if (!isIds) return false;
+        } else if (['iiot_block', 'mgmt_denied', 'netwatch_wan', 'mk_health', 'wan_ip_change'].includes(activeFilter)) {
+          if (!log.telemetry || log.telemetry.type !== activeFilter) return false;
         } else if (log.severity !== activeFilter) {
           return false;
         }
@@ -1056,7 +1184,10 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function fetchSuricataRulesStatus() {
-    fetch('/api/suricata/rules-status')
+    if (!authToken) return;
+    fetch('/api/suricata/rules-status', {
+      headers: { 'Authorization': `Bearer ${authToken}` }
+    })
       .then(res => res.json())
       .then(data => {
         if (data.success) {
@@ -1065,9 +1196,6 @@ document.addEventListener('DOMContentLoaded', () => {
       })
       .catch(e => console.warn('No se pudo obtener estado de Suricata:', e));
   }
-
-  // Carga inicial del estado de reglas
-  fetchSuricataRulesStatus();
 
   btnSettings.addEventListener('click', () => {
     fetch('/api/settings', {
@@ -1250,7 +1378,15 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  // Export to CSV Feature
+  // Export to CSV Feature (protegido contra CSV Formula Injection)
+  function sanitizeCsvCell(val) {
+    let s = String(val == null ? '' : val);
+    if (/^[=+\-@\t\r]/.test(s)) {
+      s = "'" + s;
+    }
+    return s.replace(/"/g, '""');
+  }
+
   btnExportCsv.addEventListener('click', () => {
     if (logsStore.length === 0) return;
     
@@ -1259,8 +1395,7 @@ document.addEventListener('DOMContentLoaded', () => {
     
     // Add all stored logs
     logsStore.forEach(log => {
-      const msg = (log.message || '').replace(/"/g, '""'); // Escape double quotes
-      csv += `"${log.timestamp}","${log.host}","${log.topics}","${log.severity}","${msg}"\n`;
+      csv += `"${sanitizeCsvCell(log.timestamp)}","${sanitizeCsvCell(log.host)}","${sanitizeCsvCell(log.topics)}","${sanitizeCsvCell(log.severity)}","${sanitizeCsvCell(log.message)}"\n`;
     });
     
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -1360,5 +1495,44 @@ document.addEventListener('DOMContentLoaded', () => {
       btnToggleAlerts.innerHTML = '🔕 Activar Alertas de Sonido';
     }
   });
+
+  // --- MikroTik Fase 5 Telemetry Card Filters & Test Injection ---
+  document.querySelectorAll('[data-filter-target]').forEach(el => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const targetFilter = el.getAttribute('data-filter-target');
+      if (!targetFilter) return;
+      const chip = filterBadges.querySelector(`.chip[data-filter="${targetFilter}"]`);
+      if (chip) {
+        chip.click();
+      } else {
+        activeFilter = targetFilter;
+        renderLogs();
+      }
+      const toolbar = document.querySelector('.toolbar-card');
+      if (toolbar) toolbar.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  });
+
+  const btnTestTelemetry = document.getElementById('btnTestTelemetry');
+  if (btnTestTelemetry) {
+    btnTestTelemetry.addEventListener('click', () => {
+      dropdownMenu.classList.remove('show');
+      fetch('/api/test-telemetry', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${authToken}`,
+          'Content-Type': 'application/json'
+        }
+      })
+      .then(res => res.json())
+      .then(data => {
+        if (!data.success) {
+          alert('Error inyectando telemetría de prueba: ' + (data.error || 'Desconocido'));
+        }
+      })
+      .catch(err => console.error('Error testing telemetry:', err));
+    });
+  }
 });
 

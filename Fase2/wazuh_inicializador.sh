@@ -7,10 +7,10 @@
 # 3. Verificación de permisos y recarga del Manager
 # =============================================================================
 
-set -e
+set -euo pipefail
 
-CONTAINER_NAME="wazuh.manager"
-NETWORK_CIDR="192.168.250.0/24"
+CONTAINER_NAME="${WAZUH_MANAGER_CONTAINER:-wazuh.manager}"
+NETWORK_CIDR="${NETWORK_CIDR:-192.168.1.0/24}"
 
 echo "=== [1/4] Comprobando estado del contenedor ${CONTAINER_NAME} ==="
 if ! docker ps --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then

@@ -12,11 +12,15 @@ services:
     build:
       context: ./dashboard
       dockerfile: Dockerfile
-    image: jrdb_dashboard:latest
+    image: jrdb_dashboard:1.2
     container_name: dashboard
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
     mem_limit: 512m
     cpus: 1.0
     ports:
@@ -26,8 +30,11 @@ services:
       - NODE_OPTIONS=--max-old-space-size=384
       - HOST_PROC=/host/proc
       - HOST_SYS=/host/sys
-      - MONGO_URL=mongodb://DB:27017/jrdb_dashboard
+      - MONGO_URL=${MONGO_DASHBOARD_URL:-mongodb://DB:27017/jrdb_dashboard}
       - AUTH_SECRET=${AUTH_SECRET:?AUTH_SECRET is required in .env}
+      - ADMIN_DEFAULT_PASSWORD=${ADMIN_DEFAULT_PASSWORD:-}
+      - ENABLE_CONTAINER_EXEC=${ENABLE_CONTAINER_EXEC:-false}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}
       - ROUTER_IP=${ROUTER_IP:-192.168.1.1}
       - ROUTER_LABEL=${ROUTER_LABEL:-Router Gateway}
       - REMOTE_HOST_URL=${REMOTE_HOST_URL:-}
@@ -58,11 +65,13 @@ services:
   # OMNIVISION SYSLOG ENGINE (Puertos Syslog UDP/TCP 514)
   # -------------------------------------------------------------------------
   syslog-engine:
-    image: balabit/syslog-ng:latest
+    image: balabit/syslog-ng:4.8.0
     container_name: Syslog
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
     cap_add:
       - NET_BIND_SERVICE
     mem_limit: 384m
@@ -89,11 +98,15 @@ services:
     build:
       context: ./omnivision
       dockerfile: Dockerfile
-    image: jrdb_omnivision_ui:latest
+    image: jrdb_omnivision_ui:1.2
     container_name: Omnivision
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
     mem_limit: 512m
     cpus: 1.0
     ports:
@@ -102,9 +115,11 @@ services:
       - PORT=80
       - NODE_OPTIONS=--max-old-space-size=384
       - LOG_FILE=/var/log/syslog/router.log
-      - MONGO_URL=mongodb://DB:27017/omnivision
+      - SURICATA_LOG_FILE=${SURICATA_LOG_FILE:-/var/log/suricata/fast.log}
+      - MONGO_URL=${MONGO_OMNIVISION_URL:-mongodb://DB:27017/omnivision}
       - SURICATA_CONTAINER_NAME=Suricata_IDS
       - ADMIN_PASSWORD=${OMNIVISION_ADMIN_PASSWORD:?OMNIVISION_ADMIN_PASSWORD is required in .env}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}
       - TZ=${TZ:-Europe/Madrid}
     volumes:
       - omnivision_logs:/var/log/syslog
@@ -135,11 +150,13 @@ services:
   # SURICATA IDS ENGINE - SONDA DE DETECCIÓN DE INTRUSIONES (FASE 2)
   # -------------------------------------------------------------------------
   suricata-ids:
-    image: jasonish/suricata:latest
+    image: jasonish/suricata:7.0.7
     container_name: Suricata_IDS
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
     mem_limit: 1024m
     cpus: 2.0
     cap_add:
@@ -170,11 +187,18 @@ services:
   # HISTORICAL DB (MongoDB)
   # -------------------------------------------------------------------------
   db:
-    image: mongo:6.0
+    image: mongo:6.0.19
     container_name: DB
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+      - DAC_OVERRIDE
     mem_limit: 768m
     cpus: 1.5
     volumes:
@@ -197,11 +221,13 @@ services:
   # STREMIO STREAMING SERVER (Puerto 11470)
   # -------------------------------------------------------------------------
   stremio-server:
-    image: stremio/server:latest
+    image: stremio/server:v4.20.8
     container_name: Stremio
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
     mem_limit: 1024m
     cpus: 2.0
     ports:
@@ -211,8 +237,7 @@ services:
     environment:
       - HOSTNAME=0.0.0.0
       - SERVER_PORT=11470
-      - NO_CORS=1
-      - CORS_ORIGINS=*
+      - CORS_ORIGINS=${STREMIO_CORS_ORIGINS:-https://app.strem.io}
     logging: *default-logging
     networks:
       servicios_net:

@@ -82,6 +82,7 @@
             <button class="dropdown-item" id="btnSocMode">🖥️ Modo SOC (Pantalla Completa)</button>
             <button class="dropdown-item" id="btnToggleAlerts">🔕 Activar Alertas de Sonido</button>
             <button class="dropdown-item" id="btnTestAlert" style="color: #fb7185;">☣️ Inyectar Alerta IDS de Prueba</button>
+            <button class="dropdown-item" id="btnTestTelemetry" style="color: #38bdf8;">📡 Inyectar Telemetría MikroTik (Prueba)</button>
             <div class="dropdown-divider"></div>
             <button class="dropdown-item text-danger" id="btnClearLogs">🗑️ Vaciar Logs Actuales</button>
           </div>
@@ -89,29 +90,29 @@
       </div>
     </header>
 
-    <!-- Suricata IDS Intrusion Alert Banner (Exact Match to Mockup) -->
-    <div class="ids-alert-banner" id="idsAlertBanner">
+    <!-- Suricata IDS Intrusion Alert Banner (Oculto por defecto hasta recibir alerta real) -->
+    <div class="ids-alert-banner" id="idsAlertBanner" style="display: none;">
       <div class="ids-alert-left">
         <span class="ids-pulse-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg></span>
         <div class="ids-alert-info">
           <div class="ids-alert-top">
             <span class="ids-tag-crit">SURICATA IDS INTRUSION ALERT</span>
-            <span class="ids-alert-timestamp" id="idsAlertTimestamp">LIVE &bull; Prioridad 1 [CRÍTICO]</span>
+            <span class="ids-alert-timestamp" id="idsAlertTimestamp">Sin alertas activas</span>
           </div>
           <p class="ids-alert-msg" id="idsAlertMsg">
-            [CRITICAL] ET MALWARE Win32/Zbot Suspicious Inbound Activity (CVE-2018-0243)
+            Esperando eventos de la sonda IDS...
           </p>
         </div>
       </div>
       <div class="ids-alert-right">
         <div class="ids-endpoints-flow">
-          <span class="flow-src" id="idsAlertSrc">185.112.98.24 (Russia)</span>
+          <span class="flow-src" id="idsAlertSrc">--</span>
           <span class="flow-arrow">&rarr;</span>
-          <span class="flow-dst" id="idsAlertDst">192.168.88.1 (Router)</span>
+          <span class="flow-dst" id="idsAlertDst">--</span>
         </div>
         <span class="ids-severity-badge high" id="idsAlertSeverity">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-          High Severity
+          Monitorizando
         </span>
       </div>
     </div>
@@ -144,6 +145,80 @@
         <div class="metric-content">
           <span class="metric-label">Advertencias / Errores</span>
           <span class="metric-value" id="statWarnings">0</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- MikroTik Fase 5 Telemetry Panel -->
+    <section class="telemetry-section" id="mikrotikTelemetrySection">
+      <div class="telemetry-header">
+        <h3>📡 Telemetría MikroTik — Fase 5 (Syslog Analítico)</h3>
+        <span class="telemetry-subtitle">Netwatch DIGI &bull; MK-Health &bull; WAN IP &bull; VLAN IIoT</span>
+      </div>
+      <div class="telemetry-grid">
+        <!-- Netwatch DIGI -->
+        <div class="telemetry-card clickable" id="telCardNetwatch" data-filter-target="netwatch_wan" title="Clic para filtrar eventos NETWATCH-WAN">
+          <div class="tel-card-top">
+            <span class="tel-title">🌐 Fibra DIGI (Netwatch)</span>
+            <span class="tel-status-pill unknown" id="telWanStatus">SIN DATOS</span>
+          </div>
+          <div class="tel-main-value" id="telWanTarget">1.1.1.1 (30s)</div>
+          <div class="tel-meta">
+            <span>Caídas: <strong id="telWanDrops">0</strong></span>
+            <span id="telWanUpdated">--</span>
+          </div>
+        </div>
+
+        <!-- MK-HEALTH -->
+        <div class="telemetry-card clickable" id="telCardHealth" data-filter-target="mk_health" title="Clic para filtrar eventos MK-HEALTH">
+          <div class="tel-card-top">
+            <span class="tel-title">💓 Salud Router (MK-HEALTH)</span>
+            <span class="tel-badge-neutral" id="telHealthBlacklist">BL: --</span>
+          </div>
+          <div class="tel-health-stats">
+            <div><span class="tel-k">CPU</span><strong id="telHealthCpu">--</strong></div>
+            <div><span class="tel-k">RAM libre</span><strong id="telHealthMem">--</strong></div>
+            <div><span class="tel-k">Disco</span><strong id="telHealthDisk">--</strong></div>
+          </div>
+          <div class="tel-meta">
+            <span>Uptime: <strong id="telHealthUptime">--</strong></span>
+            <span id="telHealthUpdated">--</span>
+          </div>
+        </div>
+
+        <!-- WAN IP CHANGE -->
+        <div class="telemetry-card clickable" id="telCardWanIp" data-filter-target="wan_ip_change" title="Clic para filtrar eventos WAN-IP-CHANGE">
+          <div class="tel-card-top">
+            <span class="tel-title">🔄 IP Pública (pppoe-out-DIGI)</span>
+            <span class="tel-badge-warn" id="telWanIpChanges">0 cambios</span>
+          </div>
+          <div class="tel-main-value mono" id="telWanCurrentIp">Sin cambios registrados</div>
+          <div class="tel-meta">
+            <span>Anterior: <strong class="mono" id="telWanOldIp">--</strong></span>
+            <span id="telWanIpUpdated">--</span>
+          </div>
+        </div>
+
+        <!-- IIoT & MGMT Security -->
+        <div class="telemetry-card" id="telCardIiot">
+          <div class="tel-card-top">
+            <span class="tel-title">🔒 Seguridad vlan11-IIoT</span>
+            <span class="tel-badge-danger">Firewall Prefijos</span>
+          </div>
+          <div class="tel-iiot-split">
+            <button type="button" class="tel-split-btn iiot" data-filter-target="iiot_block" title="Filtrar IIOT-BLOCK (IIoT -> LAN)">
+              <span class="tel-split-label">IIOT-BLOCK</span>
+              <strong class="tel-split-count" id="telIiotBlockCount">0</strong>
+            </button>
+            <button type="button" class="tel-split-btn mgmt" data-filter-target="mgmt_denied" title="Filtrar MGMT-DENIED (Acceso Gestión)">
+              <span class="tel-split-label">MGMT-DENIED</span>
+              <strong class="tel-split-count" id="telMgmtDeniedCount">0</strong>
+            </button>
+          </div>
+          <div class="tel-meta">
+            <span>Último evento:</span>
+            <span id="telIiotUpdated">--</span>
+          </div>
         </div>
       </div>
     </section>
@@ -228,6 +303,11 @@
         <button class="chip" data-filter="warning">⚠️ Warning</button>
         <button class="chip" data-filter="error">🚨 Error</button>
         <button class="chip" data-filter="info">ℹ️ Info</button>
+        <button class="chip chip-tel" data-filter="iiot_block">🚫 IIOT-BLOCK</button>
+        <button class="chip chip-tel-crit" data-filter="mgmt_denied">🔒 MGMT-DENIED</button>
+        <button class="chip chip-tel" data-filter="netwatch_wan">🌐 NETWATCH-WAN</button>
+        <button class="chip chip-tel" data-filter="mk_health">💓 MK-HEALTH</button>
+        <button class="chip chip-tel" data-filter="wan_ip_change">🔄 WAN-IP</button>
       </div>
 
       <div class="stream-controls">
@@ -455,7 +535,11 @@ add action=mikrovisionsyslog topics=system</pre>
             </thead>
             <tbody id="histLogsTbody">
               <tr class="empty-row">
-                <td colspan="5" style="padding: 40px;">Utiliza los filtros de arriba para buscar en la base de datos (se munospace; font-size: 0.75rem; color: #94a3b8; line-height: 1.5; white-space: pre-wrap; word-break: break-all;">Cargando registros del contenedor...</pre>
+                <td colspan="5" style="padding: 40px;">Utiliza los filtros de arriba para buscar en la base de datos histórica.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   </div>
