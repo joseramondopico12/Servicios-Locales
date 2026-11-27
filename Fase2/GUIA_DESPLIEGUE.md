@@ -21,7 +21,21 @@ Este directorio contiene el stack de pruebas de la **Fase 2**:
 | **Wazuh Agent Comms** | `1514` | TCP | Comunicación de agentes (Windows / Linux) |
 | **Wazuh Enrollment** | `1515` | TCP | Registro automático de agentes |
 | **Wazuh API** | `55000` | HTTPS | API REST interna |
-| **Wazuh Indexer** | `9200` | HTTPS | API OpenSearch (solo red interna / host) |
+| **Wazuh Indexer** | `127.0.0.1:9200` | HTTPS | API OpenSearch (solo `localhost` por defecto; configurable con `WAZUH_INDEXER_BIND_HOST`) |
+
+---
+
+## 🔐 Paso 0: Configurar Variables de Entorno (`.env`)
+
+Antes de levantar el stack, crea tu archivo `.env` local a partir de la plantilla `.env.example` (este archivo está ignorado por Git para no exponer secretos):
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Edita `.env` y define contraseñas robustas en las variables obligatorias:
+* `WAZUH_INDEXER_PASSWORD` y `WAZUH_API_PASSWORD` (obligatorias para arrancar `wazuh.manager` y `wazuh.dashboard`).
+* Si expones webhooks externos de `n8n` mediante el túnel de Cloudflare, ajusta `N8N_PROTOCOL=https` y asigna en `N8N_WEBHOOK_URL` la URL pública generada por `cloudflared`.
 
 ---
 
@@ -29,7 +43,7 @@ Este directorio contiene el stack de pruebas de la **Fase 2**:
 
 Wazuh requiere certificados TLS válidos para la comunicación entre sus componentes. Se ha preparado un contenedor automatizado para generarlos con un solo comando.
 
-Abre PowerShell en este directorio (`d:\Desarrollo\Docker\servicios-test`) y ejecuta:
+Abre PowerShell en este directorio (`Fase2`) y ejecuta:
 
 ```powershell
 .\generar-certificados.ps1
@@ -71,7 +85,7 @@ docker compose logs -f
 ### 1. Wazuh Dashboard
 * **URL:** [https://localhost:8443](https://localhost:8443)
 * **Usuario:** `admin`
-* **Contraseña:** `admin` *(o la definida en `.env`)*
+* **Contraseña:** La definida en `WAZUH_INDEXER_PASSWORD` dentro de `.env`
 
 > [!WARNING]
 > Como los certificados son autofirmados para el laboratorio, el navegador mostrará una advertencia de seguridad. Pulsa en **"Avanzado"** $\rightarrow$ **"Continuar a localhost (no seguro)"**.

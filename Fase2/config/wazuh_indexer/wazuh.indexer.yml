@@ -12,7 +12,6 @@ plugins.security.ssl.http.enabled: true
 plugins.security.ssl.http.pemcert_filepath: /usr/share/wazuh-indexer/config/certs/wazuh.indexer.pem
 plugins.security.ssl.http.pemkey_filepath: /usr/share/wazuh-indexer/config/certs/wazuh.indexer-key.pem
 plugins.security.ssl.http.pemtrustedcas_filepath: /usr/share/wazuh-indexer/config/certs/root-ca.pem
-plugins.security.ssl.http.enforce_hostname_verification: false
 
 plugins.security.authcz.admin_dn:
   - "CN=admin,OU=Wazuh,O=Wazuh,L=California,C=US"

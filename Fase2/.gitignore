@@ -1,0 +1,34 @@
+# ==============================================================================
+# GITIGNORE - FASE 2 (WAZUH SIEM/XDR + N8N SOAR)
+# ==============================================================================
+
+# Variables de entorno y secretos personales (CRÍTICO)
+.env
+.env.local
+*.env
+!.env.example
+
+# Certificados criptográficos, claves privadas y secretos
+*.pfx
+*.key
+*.pem
+*.crt
+*.cer
+*.pub
+*.p12
+*.csr
+config/wazuh_indexer_ssl_certs/*
+!config/wazuh_indexer_ssl_certs/.gitkeep
+
+# Claves de servicio y credenciales JSON
+service-account*.json
+*credentials*.json
+*.secret.json
+
+# Registros locales
+*.log
+
+# Archivos del sistema operativo
+.DS_Store
+Thumbs.db
+Desktop.ini
