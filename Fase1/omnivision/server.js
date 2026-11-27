@@ -242,6 +242,27 @@ app.post('/api/test-alert', requireAdminAuth, (req, res) => {
   res.json({ success: true, log: parsed });
 });
 
+// Test MikroTik Telemetry Endpoint (validates Fase 5 syslog producers in UI)
+app.post('/api/test-telemetry', requireAdminAuth, (req, res) => {
+  const nowStr = new Date().toISOString();
+  const sampleLines = [
+    `${nowStr} MikroTik firewall,info IIOT-BLOCK forward: in:vlan11-IIoT out:bridge-LAN, proto TCP (SYN), 192.168.11.45:51234->192.168.1.10:445, len 60`,
+    `${nowStr} MikroTik firewall,warning MGMT-DENIED input: in:vlan11-IIoT out:(unknown 0), proto TCP (SYN), 192.168.11.45:52890->192.168.11.1:8291, len 60`,
+    `${nowStr} MikroTik script,info NETWATCH-WAN: status=up host=1.1.1.1`,
+    `${nowStr} MikroTik script,info MK-HEALTH: cpu=14% free_mem=312MiB free_hdd=84MiB uptime=12d04h32m blacklist=148`,
+    `${nowStr} MikroTik script,warning WAN-IP-CHANGE: iface=pppoe-out-DIGI old=88.24.112.10 new=88.24.119.42`
+  ];
+  const injected = [];
+  for (const line of sampleLines) {
+    const parsed = parseSyslogLine(line);
+    if (parsed) {
+      broadcastLog(parsed);
+      injected.push(parsed);
+    }
+  }
+  res.json({ success: true, count: injected.length, logs: injected });
+});
+
 // Protect all other /api routes
 app.use('/api', (req, res, next) => {
   const authHeader = req.headers['authorization'];
@@ -1210,6 +1231,84 @@ function parseSyslogLine(rawLine, id) {
     }
   }
 
+  // --- MikroTik Fase 5 Telemetry Parser ---
+  let telemetry = null;
+  if (vendor !== 'Suricata IDS') {
+    const rawMsg = message || cleanedLine;
+    const upperMsg = rawMsg.toUpperCase();
+
+    if (upperMsg.includes('IIOT-BLOCK')) {
+      telemetry = {
+        type: 'iiot_block',
+        label: 'IIOT-BLOCK',
+        vlan: 'vlan11-IIoT',
+        priority: 'high'
+      };
+      severity = 'firewall';
+      topics = 'firewall,iiot-block';
+    } else if (upperMsg.includes('MGMT-DENIED')) {
+      telemetry = {
+        type: 'mgmt_denied',
+        label: 'MGMT-DENIED',
+        vlan: 'vlan11-IIoT',
+        priority: 'critical'
+      };
+      severity = 'firewall';
+      topics = 'firewall,mgmt-denied';
+    } else if (upperMsg.includes('NETWATCH-WAN')) {
+      const statusMatch = rawMsg.match(/status\s*=\s*(up|down)/i) || rawMsg.match(/\b(up|down)\b/i);
+      const hostMatch = rawMsg.match(/(?:host|target)\s*=\s*([a-zA-Z0-9.\-:]+)/i);
+      const status = statusMatch ? statusMatch[1].toLowerCase() : 'unknown';
+      telemetry = {
+        type: 'netwatch_wan',
+        label: 'NETWATCH-WAN',
+        status,
+        target: hostMatch ? hostMatch[1] : '1.1.1.1'
+      };
+      severity = status === 'down' ? 'error' : 'info';
+      topics = 'netwatch,wan';
+    } else if (upperMsg.includes('MK-HEALTH')) {
+      const cpuMatch = rawMsg.match(/(?:cpu|cpu_load|cpu-load)\s*[=:]\s*([0-9]+%?)/i);
+      const memMatch = rawMsg.match(/(?:free_mem|free-memory|ram_free|ram|mem)\s*[=:]\s*([0-9.,]+\s*[a-zA-Z%]*)/i);
+      const diskMatch = rawMsg.match(/(?:free_hdd|free-hdd|disk_free|disk|hdd)\s*[=:]\s*([0-9.,]+\s*[a-zA-Z%]*)/i);
+      const uptimeMatch = rawMsg.match(/uptime\s*[=:]\s*([0-9a-zA-Z:.\-_]+)/i);
+      const blMatch = rawMsg.match(/(?:blacklist|blacklists|bl|blocked_ips|bl_count|list_count)\s*[=:]\s*([0-9]+)/i);
+      const cpuVal = cpuMatch ? parseInt(cpuMatch[1], 10) : null;
+
+      telemetry = {
+        type: 'mk_health',
+        label: 'MK-HEALTH',
+        cpu: cpuMatch ? (cpuMatch[1].endsWith('%') ? cpuMatch[1] : `${cpuMatch[1]}%`) : '--',
+        cpuNum: Number.isFinite(cpuVal) ? cpuVal : null,
+        freeMem: memMatch ? memMatch[1].trim() : '--',
+        freeDisk: diskMatch ? diskMatch[1].trim() : '--',
+        uptime: uptimeMatch ? uptimeMatch[1].trim() : '--',
+        blacklistCount: blMatch ? parseInt(blMatch[1], 10) : null
+      };
+      severity = (Number.isFinite(cpuVal) && cpuVal >= 85) ? 'warning' : 'info';
+      topics = 'system,mk-health';
+    } else if (upperMsg.includes('WAN-IP-CHANGE')) {
+      const oldMatch = rawMsg.match(/(?:old|prev|from|old_ip)\s*[=:]\s*(\d{1,3}(?:\.\d{1,3}){3})/i);
+      const newMatch = rawMsg.match(/(?:new|curr|to|ip|new_ip)\s*[=:]\s*(\d{1,3}(?:\.\d{1,3}){3})/i);
+      const arrowMatch = rawMsg.match(/(\d{1,3}(?:\.\d{1,3}){3})\s*(?:->|=>|to)\s*(\d{1,3}(?:\.\d{1,3}){3})/i);
+      const allIps = rawMsg.match(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g) || [];
+      const ifaceMatch = rawMsg.match(/(?:iface|interface)\s*[=:]\s*([a-zA-Z0-9._\-]+)/i);
+
+      const oldIp = oldMatch ? oldMatch[1] : (arrowMatch ? arrowMatch[1] : (allIps.length >= 2 ? allIps[0] : null));
+      const newIp = newMatch ? newMatch[1] : (arrowMatch ? arrowMatch[2] : (allIps.length >= 2 ? allIps[1] : (allIps[0] || null)));
+
+      telemetry = {
+        type: 'wan_ip_change',
+        label: 'WAN-IP-CHANGE',
+        oldIp: oldIp || '--',
+        newIp: newIp || '--',
+        iface: ifaceMatch ? ifaceMatch[1] : 'pppoe-out-DIGI'
+      };
+      severity = 'warning';
+      topics = 'wan,ip-change';
+    }
+  }
+
   return {
     id: id || `log-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
     raw: cleanedLine,
@@ -1218,7 +1317,8 @@ function parseSyslogLine(rawLine, id) {
     vendor,
     topics,
     severity,
-    message
+    message,
+    ...(telemetry ? { telemetry } : {})
   };
 }
 
@@ -1314,6 +1414,27 @@ function broadcastLog(logObj) {
   });
 }
 
+// Deduplicador de ventana corta (1.5s) para evitar eventos duplicados por reglas solapadas en MikroTik
+const recentLogFingerprints = new Map();
+const DEDUP_WINDOW_MS = 1500;
+
+function isDuplicateSyslogEvent(parsed) {
+  if (!parsed || !parsed.message) return false;
+  const now = Date.now();
+  const key = `${parsed.host}|${parsed.message}`;
+  const lastSeen = recentLogFingerprints.get(key);
+  if (lastSeen && (now - lastSeen) < DEDUP_WINDOW_MS) {
+    return true;
+  }
+  recentLogFingerprints.set(key, now);
+  if (recentLogFingerprints.size > 500) {
+    for (const [k, ts] of recentLogFingerprints.entries()) {
+      if (now - ts >= DEDUP_WINDOW_MS) recentLogFingerprints.delete(k);
+    }
+  }
+  return false;
+}
+
 // File tailing logic using polling
 let filePosition = 0;
 if (fs.existsSync(LOG_FILE)) {
@@ -1357,7 +1478,7 @@ setInterval(() => {
             const trimmed = line.trim();
             if (trimmed.length > 0) {
               const parsed = parseSyslogLine(trimmed);
-              if (parsed) {
+              if (parsed && !isDuplicateSyslogEvent(parsed)) {
                 broadcastLog(parsed);
                 // Also insert into MongoDB
                 if (logsCollection) {

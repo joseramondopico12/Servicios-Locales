@@ -82,6 +82,7 @@
             <button class="dropdown-item" id="btnSocMode">🖥️ Modo SOC (Pantalla Completa)</button>
             <button class="dropdown-item" id="btnToggleAlerts">🔕 Activar Alertas de Sonido</button>
             <button class="dropdown-item" id="btnTestAlert" style="color: #fb7185;">☣️ Inyectar Alerta IDS de Prueba</button>
+            <button class="dropdown-item" id="btnTestTelemetry" style="color: #38bdf8;">📡 Inyectar Telemetría MikroTik (Prueba)</button>
             <div class="dropdown-divider"></div>
             <button class="dropdown-item text-danger" id="btnClearLogs">🗑️ Vaciar Logs Actuales</button>
           </div>
@@ -144,6 +145,80 @@
         <div class="metric-content">
           <span class="metric-label">Advertencias / Errores</span>
           <span class="metric-value" id="statWarnings">0</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- MikroTik Fase 5 Telemetry Panel -->
+    <section class="telemetry-section" id="mikrotikTelemetrySection">
+      <div class="telemetry-header">
+        <h3>📡 Telemetría MikroTik — Fase 5 (Syslog Analítico)</h3>
+        <span class="telemetry-subtitle">Netwatch DIGI &bull; MK-Health &bull; WAN IP &bull; VLAN IIoT</span>
+      </div>
+      <div class="telemetry-grid">
+        <!-- Netwatch DIGI -->
+        <div class="telemetry-card clickable" id="telCardNetwatch" data-filter-target="netwatch_wan" title="Clic para filtrar eventos NETWATCH-WAN">
+          <div class="tel-card-top">
+            <span class="tel-title">🌐 Fibra DIGI (Netwatch)</span>
+            <span class="tel-status-pill unknown" id="telWanStatus">SIN DATOS</span>
+          </div>
+          <div class="tel-main-value" id="telWanTarget">1.1.1.1 (30s)</div>
+          <div class="tel-meta">
+            <span>Caídas: <strong id="telWanDrops">0</strong></span>
+            <span id="telWanUpdated">--</span>
+          </div>
+        </div>
+
+        <!-- MK-HEALTH -->
+        <div class="telemetry-card clickable" id="telCardHealth" data-filter-target="mk_health" title="Clic para filtrar eventos MK-HEALTH">
+          <div class="tel-card-top">
+            <span class="tel-title">💓 Salud Router (MK-HEALTH)</span>
+            <span class="tel-badge-neutral" id="telHealthBlacklist">BL: --</span>
+          </div>
+          <div class="tel-health-stats">
+            <div><span class="tel-k">CPU</span><strong id="telHealthCpu">--</strong></div>
+            <div><span class="tel-k">RAM libre</span><strong id="telHealthMem">--</strong></div>
+            <div><span class="tel-k">Disco</span><strong id="telHealthDisk">--</strong></div>
+          </div>
+          <div class="tel-meta">
+            <span>Uptime: <strong id="telHealthUptime">--</strong></span>
+            <span id="telHealthUpdated">--</span>
+          </div>
+        </div>
+
+        <!-- WAN IP CHANGE -->
+        <div class="telemetry-card clickable" id="telCardWanIp" data-filter-target="wan_ip_change" title="Clic para filtrar eventos WAN-IP-CHANGE">
+          <div class="tel-card-top">
+            <span class="tel-title">🔄 IP Pública (pppoe-out-DIGI)</span>
+            <span class="tel-badge-warn" id="telWanIpChanges">0 cambios</span>
+          </div>
+          <div class="tel-main-value mono" id="telWanCurrentIp">Sin cambios registrados</div>
+          <div class="tel-meta">
+            <span>Anterior: <strong class="mono" id="telWanOldIp">--</strong></span>
+            <span id="telWanIpUpdated">--</span>
+          </div>
+        </div>
+
+        <!-- IIoT & MGMT Security -->
+        <div class="telemetry-card" id="telCardIiot">
+          <div class="tel-card-top">
+            <span class="tel-title">🔒 Seguridad vlan11-IIoT</span>
+            <span class="tel-badge-danger">Firewall Prefijos</span>
+          </div>
+          <div class="tel-iiot-split">
+            <button type="button" class="tel-split-btn iiot" data-filter-target="iiot_block" title="Filtrar IIOT-BLOCK (IIoT -> LAN)">
+              <span class="tel-split-label">IIOT-BLOCK</span>
+              <strong class="tel-split-count" id="telIiotBlockCount">0</strong>
+            </button>
+            <button type="button" class="tel-split-btn mgmt" data-filter-target="mgmt_denied" title="Filtrar MGMT-DENIED (Acceso Gestión)">
+              <span class="tel-split-label">MGMT-DENIED</span>
+              <strong class="tel-split-count" id="telMgmtDeniedCount">0</strong>
+            </button>
+          </div>
+          <div class="tel-meta">
+            <span>Último evento:</span>
+            <span id="telIiotUpdated">--</span>
+          </div>
         </div>
       </div>
     </section>
@@ -228,6 +303,11 @@
         <button class="chip" data-filter="warning">⚠️ Warning</button>
         <button class="chip" data-filter="error">🚨 Error</button>
         <button class="chip" data-filter="info">ℹ️ Info</button>
+        <button class="chip chip-tel" data-filter="iiot_block">🚫 IIOT-BLOCK</button>
+        <button class="chip chip-tel-crit" data-filter="mgmt_denied">🔒 MGMT-DENIED</button>
+        <button class="chip chip-tel" data-filter="netwatch_wan">🌐 NETWATCH-WAN</button>
+        <button class="chip chip-tel" data-filter="mk_health">💓 MK-HEALTH</button>
+        <button class="chip chip-tel" data-filter="wan_ip_change">🔄 WAN-IP</button>
       </div>
 
       <div class="stream-controls">
