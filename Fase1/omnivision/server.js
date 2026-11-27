@@ -66,7 +66,12 @@ app.use((req, res, next) => {
 
 // Middleware de bloqueo proactivo contra escaneos y exposición de secretos (.env, .git, actuator, swagger)
 app.use((req, res, next) => {
-  const normPath = decodeURIComponent(req.path || '').toLowerCase();
+  let normPath = '';
+  try {
+    normPath = decodeURIComponent(req.path || '').toLowerCase();
+  } catch (e) {
+    return res.status(400).json({ success: false, error: 'Ruta de solicitud malformada.' });
+  }
   if (
     normPath.startsWith('/.') ||
     normPath.includes('/.') ||
@@ -75,7 +80,9 @@ app.use((req, res, next) => {
     normPath.includes('.svn') ||
     normPath.includes('.bak') ||
     normPath.includes('.conf') ||
-    normPath.includes('docker')
+    /^\/docker(\/|$)/.test(normPath) ||
+    normPath.includes('docker-compose') ||
+    normPath.includes('dockerfile')
   ) {
     return res.status(403).json({ success: false, error: 'Acceso prohibido al recurso solicitado.' });
   }
@@ -90,7 +97,22 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(cors());
+const ALLOWED_ORIGINS = (process.env.CORS_ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
+app.use(cors({
+  origin: (origin, callback) => {
+    if (!origin) return callback(null, true);
+    if (ALLOWED_ORIGINS.length > 0 && ALLOWED_ORIGINS.includes(origin)) {
+      return callback(null, true);
+    }
+    try {
+      const u = new URL(origin);
+      if (u.hostname === 'localhost' || u.hostname === '127.0.0.1') {
+        return callback(null, true);
+      }
+    } catch (e) {}
+    return callback(new Error('Origen CORS no permitido'));
+  }
+}));
 app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname, 'public'), {
   maxAge: '15m',
@@ -151,13 +173,10 @@ function recordFailedLogin(ip) {
 
 function verifyAdminPassword(inputPassword) {
   if (typeof inputPassword !== 'string') return false;
-  const inputBuffer = Buffer.from(inputPassword, 'utf8');
-  const adminBuffer = Buffer.from(ADMIN_PASSWORD, 'utf8');
-  if (inputBuffer.length !== adminBuffer.length) {
-    crypto.timingSafeEqual(inputBuffer, inputBuffer);
-    return false;
-  }
-  return crypto.timingSafeEqual(inputBuffer, adminBuffer);
+  // Comparar digests SHA-256 de longitud fija (32 bytes) en tiempo constante
+  const inputHash = crypto.createHash('sha256').update(inputPassword, 'utf8').digest();
+  const adminHash = crypto.createHash('sha256').update(ADMIN_PASSWORD, 'utf8').digest();
+  return crypto.timingSafeEqual(inputHash, adminHash);
 }
 
 function isValidToken(token) {
@@ -171,26 +190,36 @@ function isValidToken(token) {
   return true;
 }
 
-function requireAdminAuth(req, res, next) {
-  let token = null;
+function extractAuthToken(req) {
   const authHeader = req.headers['authorization'];
   if (authHeader) {
-    token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader.trim();
-  } else if (req.headers['x-auth-token']) {
-    token = String(req.headers['x-auth-token']).trim();
-  } else if (req.query && req.query.token) {
-    token = String(req.query.token).trim();
+    return authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader.trim();
   }
+  if (req.headers['x-auth-token']) {
+    return String(req.headers['x-auth-token']).trim();
+  }
+  if (req.query && req.query.token) {
+    return String(req.query.token).trim();
+  }
+  return null;
+}
 
+function requireAdminAuth(req, res, next) {
+  const token = extractAuthToken(req);
   if (!isValidToken(token)) {
     return res.status(401).json({ success: false, error: 'Autenticación requerida para realizar esta acción' });
   }
   next();
 }
 
+// Verificación de sesión activa sin consumir intentos de login
+app.get('/api/auth/me', requireAdminAuth, (req, res) => {
+  res.json({ success: true, authenticated: true });
+});
+
 // Login Endpoint protegido con Rate Limiting
 app.post('/api/login', (req, res) => {
-  const clientIp = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '127.0.0.1';
+  const clientIp = req.socket.remoteAddress || '127.0.0.1';
   const limit = checkLoginRateLimit(clientIp);
   if (!limit.allowed) {
     return res.status(429).json({ success: false, error: limit.error });
@@ -249,7 +278,7 @@ app.post('/api/test-telemetry', requireAdminAuth, (req, res) => {
     `${nowStr} MikroTik firewall,info IIOT-BLOCK forward: in:vlan11-IIoT out:bridge-LAN, proto TCP (SYN), 192.168.11.45:51234->192.168.1.10:445, len 60`,
     `${nowStr} MikroTik firewall,warning MGMT-DENIED input: in:vlan11-IIoT out:(unknown 0), proto TCP (SYN), 192.168.11.45:52890->192.168.11.1:8291, len 60`,
     `${nowStr} MikroTik script,info NETWATCH-WAN: status=up host=1.1.1.1`,
-    `${nowStr} MikroTik script,info MK-HEALTH: cpu=14% free_mem=312MiB free_hdd=84MiB uptime=12d04h32m blacklist=148`,
+    `${nowStr} MikroTik script,info MK-HEALTH: cpu=14% mem_free=312MiB hdd_free=84MiB uptime=12d04:32:10 bl_total=148`,
     `${nowStr} MikroTik script,warning WAN-IP-CHANGE: iface=pppoe-out-DIGI old=88.24.112.10 new=88.24.119.42`
   ];
   const injected = [];
@@ -263,16 +292,13 @@ app.post('/api/test-telemetry', requireAdminAuth, (req, res) => {
   res.json({ success: true, count: injected.length, logs: injected });
 });
 
-// Protect all other /api routes
+// Protect all other /api routes (mismo criterio unificado que requireAdminAuth)
 app.use('/api', (req, res, next) => {
-  const authHeader = req.headers['authorization'];
-  if (authHeader) {
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader.trim();
-    if (isValidToken(token)) {
-      return next();
-    }
+  const token = extractAuthToken(req);
+  if (isValidToken(token)) {
+    return next();
   }
-  res.status(401).json({ error: 'No autorizado' });
+  res.status(401).json({ success: false, error: 'No autorizado' });
 });
 
 // Protect WebSocket Connections
@@ -328,7 +354,18 @@ app.get('/api/settings', (req, res) => {
 
 app.post('/api/settings', requireAdminAuth, (req, res) => {
   try {
-    appSettings = { ...appSettings, ...req.body };
+    const body = req.body || {};
+    const sanitized = {};
+    if (typeof body.enableRotation === 'boolean') sanitized.enableRotation = body.enableRotation;
+    if (typeof body.rotationTime === 'string' && /^\d{2}:\d{2}$/.test(body.rotationTime)) sanitized.rotationTime = body.rotationTime;
+    if (typeof body.remoteHostUrl === 'string') sanitized.remoteHostUrl = body.remoteHostUrl.trim().slice(0, 255);
+    if (body.portAliases && typeof body.portAliases === 'object' && !Array.isArray(body.portAliases)) {
+      sanitized.portAliases = body.portAliases;
+    }
+    if (typeof body.suricataUpdateIntervalDays === 'number' && body.suricataUpdateIntervalDays >= 0 && body.suricataUpdateIntervalDays <= 365) {
+      sanitized.suricataUpdateIntervalDays = body.suricataUpdateIntervalDays;
+    }
+    appSettings = { ...appSettings, ...sanitized };
     fs.writeFileSync(SETTINGS_FILE, JSON.stringify(appSettings, null, 2));
     
     // Reset rotation flag if they change the time, so they can test it multiple times a day
@@ -336,7 +373,7 @@ app.post('/api/settings', requireAdminAuth, (req, res) => {
     
     res.json({ success: true, settings: appSettings });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'Error interno al guardar ajustes' });
   }
 });
 
@@ -827,9 +864,20 @@ app.get('/api/system/remote', requireAdminAuth, async (req, res) => {
     if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') {
       return res.status(400).json({ success: false, error: 'Protocolo no permitido. Solo http: o https:' });
     }
-    const hostnameLower = urlObj.hostname.toLowerCase();
-    const forbiddenHosts = ['169.254.169.254', 'metadata.google.internal', 'metadata', 'instance-data'];
-    if (forbiddenHosts.includes(hostnameLower) || hostnameLower.endsWith('.internal')) {
+    const hostnameLower = urlObj.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const forbiddenHosts = new Set([
+      '169.254.169.254', 'metadata.google.internal', 'metadata', 'instance-data',
+      'localhost', '127.0.0.1', '::1', '0.0.0.0', 'db', 'mongo', 'syslog', 'suricata', 'docker-socket-proxy'
+    ]);
+    if (
+      forbiddenHosts.has(hostnameLower) ||
+      hostnameLower.endsWith('.internal') ||
+      hostnameLower.startsWith('127.') ||
+      hostnameLower.startsWith('169.254.') ||
+      hostnameLower.startsWith('fe80:') ||
+      hostnameLower.startsWith('fc') ||
+      hostnameLower.startsWith('fd')
+    ) {
       return res.status(403).json({ success: false, error: 'Destino no permitido por directiva de seguridad SSRF' });
     }
     
@@ -929,7 +977,7 @@ app.post('/api/system/remote-host', requireAdminAuth, (req, res) => {
 });
 
 // Container Management Endpoints (Protegidos con autenticación y validación de entrada)
-app.get('/api/docker/containers/:id/logs', requireAdminAuth, (req, res) => {
+app.get(['/api/containers/:id/logs', '/api/docker/containers/:id/logs'], requireAdminAuth, (req, res) => {
   const cId = req.params.id;
   if (!/^[a-zA-Z0-9_\-\.]+$/.test(cId)) {
     return res.status(400).json({ success: false, error: 'Identificador de contenedor inválido' });
@@ -962,7 +1010,7 @@ app.get('/api/docker/containers/:id/logs', requireAdminAuth, (req, res) => {
   }
 });
 
-app.post('/api/docker/containers/:id/restart', requireAdminAuth, (req, res) => {
+app.post(['/api/containers/:id/restart', '/api/docker/containers/:id/restart'], requireAdminAuth, (req, res) => {
   const cId = req.params.id;
   if (!/^[a-zA-Z0-9_\-\.]+$/.test(cId)) {
     return res.status(400).json({ success: false, error: 'Identificador de contenedor inválido' });
@@ -1269,10 +1317,10 @@ function parseSyslogLine(rawLine, id) {
       topics = 'netwatch,wan';
     } else if (upperMsg.includes('MK-HEALTH')) {
       const cpuMatch = rawMsg.match(/(?:cpu|cpu_load|cpu-load)\s*[=:]\s*([0-9]+%?)/i);
-      const memMatch = rawMsg.match(/(?:free_mem|free-memory|ram_free|ram|mem)\s*[=:]\s*([0-9.,]+\s*[a-zA-Z%]*)/i);
-      const diskMatch = rawMsg.match(/(?:free_hdd|free-hdd|disk_free|disk|hdd)\s*[=:]\s*([0-9.,]+\s*[a-zA-Z%]*)/i);
+      const memMatch = rawMsg.match(/(?:mem_free|free_mem|free-memory|ram_free|ram|mem)\s*[=:]\s*([0-9.,]+\s*[a-zA-Z%]*)/i);
+      const diskMatch = rawMsg.match(/(?:hdd_free|free_hdd|free-hdd|disk_free|disk|hdd)\s*[=:]\s*([0-9.,]+\s*[a-zA-Z%]*)/i);
       const uptimeMatch = rawMsg.match(/uptime\s*[=:]\s*([0-9a-zA-Z:.\-_]+)/i);
-      const blMatch = rawMsg.match(/(?:blacklist|blacklists|bl|blocked_ips|bl_count|list_count)\s*[=:]\s*([0-9]+)/i);
+      const blMatch = rawMsg.match(/(?:bl_total|blacklist|blacklists|bl_count|blocked_ips|list_count|bl)\s*[=:]\s*([0-9]+)/i);
       const cpuVal = cpuMatch ? parseInt(cpuMatch[1], 10) : null;
 
       telemetry = {
