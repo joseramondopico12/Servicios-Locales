@@ -65,7 +65,12 @@ app.use((req, res, next) => {
 
 // Middleware de bloqueo proactivo contra escaneos y exposición de secretos (.env, .git, actuator, swagger)
 app.use((req, res, next) => {
-  const normPath = decodeURIComponent(req.path || '').toLowerCase();
+  let normPath = '';
+  try {
+    normPath = decodeURIComponent(req.path || '').toLowerCase();
+  } catch (e) {
+    return res.status(400).json({ success: false, error: 'Ruta de solicitud malformada.' });
+  }
   if (
     normPath.startsWith('/.') ||
     normPath.includes('/.') ||
@@ -74,7 +79,9 @@ app.use((req, res, next) => {
     normPath.includes('.svn') ||
     normPath.includes('.bak') ||
     normPath.includes('.conf') ||
-    normPath.includes('docker')
+    /^\/docker(\/|$)/.test(normPath) ||
+    normPath.includes('docker-compose') ||
+    normPath.includes('dockerfile')
   ) {
     return res.status(403).json({ success: false, error: 'Acceso prohibido al recurso solicitado.' });
   }
@@ -89,7 +96,22 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(cors());
+const ALLOWED_ORIGINS = (process.env.CORS_ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
+app.use(cors({
+  origin: (origin, callback) => {
+    if (!origin) return callback(null, true); // Peticiones same-origin o CLI
+    if (ALLOWED_ORIGINS.length > 0 && ALLOWED_ORIGINS.includes(origin)) {
+      return callback(null, true);
+    }
+    try {
+      const u = new URL(origin);
+      if (u.hostname === 'localhost' || u.hostname === '127.0.0.1') {
+        return callback(null, true);
+      }
+    } catch (e) {}
+    return callback(new Error('Origen CORS no permitido'));
+  }
+}));
 app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname, 'public'), {
   maxAge: '15m',
@@ -104,7 +126,28 @@ let mongoDbInstance = null;
 let mongoUsersCollection = null;
 
 function hashPassword(password) {
-  return crypto.createHmac('sha256', AUTH_SALT).update(String(password)).digest('hex');
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function verifyPassword(password, storedHash) {
+  const stored = String(storedHash || '');
+  if (stored.startsWith('scrypt$')) {
+    const parts = stored.split('$');
+    if (parts.length !== 3) return false;
+    const [, salt, keyHex] = parts;
+    const derivedBuf = crypto.scryptSync(String(password), salt, 64);
+    const keyBuf = Buffer.from(keyHex, 'hex');
+    if (derivedBuf.length !== keyBuf.length) return false;
+    return crypto.timingSafeEqual(derivedBuf, keyBuf);
+  }
+  // Compatibilidad con hashes legacy HMAC-SHA256
+  const legacyHash = crypto.createHmac('sha256', AUTH_SALT).update(String(password)).digest('hex');
+  const storedBuf = Buffer.from(stored, 'utf8');
+  const inputBuf = Buffer.from(legacyHash, 'utf8');
+  if (storedBuf.length !== inputBuf.length) return false;
+  return crypto.timingSafeEqual(storedBuf, inputBuf);
 }
 
 function generateToken(user) {
@@ -138,7 +181,9 @@ function verifyToken(token) {
 
 function initLocalUsersFallback() {
   if (!fs.existsSync(USERS_FILE)) {
-    const defaultPassword = process.env.ADMIN_DEFAULT_PASSWORD || 'admin';
+    const envPassword = (process.env.ADMIN_DEFAULT_PASSWORD || '').trim();
+    const isGenerated = !envPassword;
+    const defaultPassword = envPassword || crypto.randomBytes(12).toString('hex');
     const defaultUsers = [
       {
         username: 'admin',
@@ -149,8 +194,8 @@ function initLocalUsersFallback() {
       }
     ];
     fs.writeFileSync(USERS_FILE, JSON.stringify(defaultUsers, null, 2));
-    if (defaultPassword === 'admin') {
-      console.warn('⚠️ [ALERTA DE SEGURIDAD] Contraseña inicial sembrada: admin / admin. Cambie esta clave de inmediato en el panel o defina ADMIN_DEFAULT_PASSWORD.');
+    if (isGenerated) {
+      console.warn(`⚠️ [SEGURIDAD] ADMIN_DEFAULT_PASSWORD no definida. Contraseña inicial generada para usuario "admin": ${defaultPassword} (cámbiala al iniciar sesión).`);
     } else {
       console.log('🌱 [Auth Local] Usuario admin sembrado con contraseña configurada vía entorno.');
     }
@@ -180,24 +225,31 @@ async function initMongoAuth() {
     // Auto-seed si la colección de usuarios en MongoDB está vacía
     const count = await mongoUsersCollection.countDocuments();
     if (count === 0) {
-      // Importar los usuarios locales iniciales a MongoDB
-      let initialList = [
-        {
-          username: 'admin',
-          password_hash: hashPassword('admin'),
-          role: 'admin',
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString()
-        }
-      ];
+      // Importar los usuarios locales iniciales a MongoDB (sembrados previamente por initLocalUsersFallback)
+      let initialList = [];
       if (fs.existsSync(USERS_FILE)) {
         try {
           const raw = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8'));
           if (Array.isArray(raw) && raw.length > 0) initialList = raw;
         } catch (e) {}
       }
+      if (initialList.length === 0) {
+        const fallbackPwd = (process.env.ADMIN_DEFAULT_PASSWORD || '').trim() || crypto.randomBytes(12).toString('hex');
+        initialList = [
+          {
+            username: 'admin',
+            password_hash: hashPassword(fallbackPwd),
+            role: 'admin',
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString()
+          }
+        ];
+        if (!process.env.ADMIN_DEFAULT_PASSWORD) {
+          console.warn(`⚠️ [SEGURIDAD] Colección "users" vacía sin ADMIN_DEFAULT_PASSWORD. Clave generada para "admin": ${fallbackPwd}`);
+        }
+      }
       await mongoUsersCollection.insertMany(initialList);
-      console.log('🌱 [MongoDB] Colección "users" sembrada con usuario admin por defecto.');
+      console.log('🌱 [MongoDB] Colección "users" sembrada con usuario admin inicial.');
     }
   } catch (err) {
     console.log(`⚠️ [MongoDB Auth] No se pudo conectar a MongoDB (${err.message}). Operando con almacenamiento local.`);
@@ -378,7 +430,7 @@ function resetLoginAttempts(ip) {
 // AUTHENTICATION & USER MANAGEMENT ROUTES
 // -----------------------------------------------------------------------------
 app.post('/api/auth/login', async (req, res) => {
-  const clientIp = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '127.0.0.1';
+  const clientIp = req.socket.remoteAddress || '127.0.0.1';
   const limitCheck = checkLoginRateLimit(clientIp);
   if (!limitCheck.allowed) {
     return res.status(429).json({ success: false, error: limitCheck.error });
@@ -390,16 +442,15 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Usuario y contraseña requeridos' });
     }
     const user = await findUserByUsername(username);
-    if (!user) {
+    if (!user || !verifyPassword(password, user.password_hash)) {
       recordFailedLogin(clientIp);
       return res.status(401).json({ success: false, error: 'Credenciales inválidas' });
     }
-    const inputHash = hashPassword(password);
-    const storedBuf = Buffer.from(String(user.password_hash || ''), 'utf8');
-    const inputBuf = Buffer.from(inputHash, 'utf8');
-    if (storedBuf.length !== inputBuf.length || !crypto.timingSafeEqual(storedBuf, inputBuf)) {
-      recordFailedLogin(clientIp);
-      return res.status(401).json({ success: false, error: 'Credenciales inválidas' });
+
+    // Migración transparente de hash legacy a scrypt tras login exitoso
+    if (user.password_hash && !String(user.password_hash).startsWith('scrypt$')) {
+      user.password_hash = hashPassword(password);
+      saveUser(user).catch(() => {});
     }
 
     // Login correcto: reiniciar intentos fallidos
@@ -415,7 +466,7 @@ app.post('/api/auth/login', async (req, res) => {
       }
     });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'Error interno durante la autenticación' });
   }
 });
 
@@ -436,21 +487,21 @@ app.post('/api/auth/change-password', requireAuth, async (req, res) => {
     if (!currentPassword || !newPassword) {
       return res.status(400).json({ success: false, error: 'La contraseña actual y la nueva son requeridas' });
     }
-    if (String(newPassword).length < 4) {
-      return res.status(400).json({ success: false, error: 'La nueva contraseña debe tener al menos 4 caracteres' });
+    if (String(newPassword).length < 12) {
+      return res.status(400).json({ success: false, error: 'La nueva contraseña debe tener al menos 12 caracteres' });
     }
     const user = await findUserByUsername(req.user.username);
     if (!user) {
       return res.status(404).json({ success: false, error: 'Usuario no encontrado' });
     }
-    if (user.password_hash !== hashPassword(currentPassword)) {
+    if (!verifyPassword(currentPassword, user.password_hash)) {
       return res.status(400).json({ success: false, error: 'La contraseña actual es incorrecta' });
     }
     user.password_hash = hashPassword(newPassword);
     await saveUser(user);
     res.json({ success: true, message: 'Contraseña actualizada correctamente' });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'Error interno al actualizar la contraseña' });
   }
 });
 
@@ -459,7 +510,7 @@ app.get('/api/auth/users', requireAdmin, async (req, res) => {
     const users = await getUsersList();
     res.json({ success: true, users });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'Error interno al consultar usuarios' });
   }
 });
 
@@ -473,8 +524,8 @@ app.post('/api/auth/users', requireAdmin, async (req, res) => {
     if (!/^[a-zA-Z0-9_-]{3,20}$/.test(cleanUser)) {
       return res.status(400).json({ success: false, error: 'Nombre de usuario inválido (3-20 caracteres alfanuméricos)' });
     }
-    if (String(password).length < 4) {
-      return res.status(400).json({ success: false, error: 'La contraseña debe tener al menos 4 caracteres' });
+    if (String(password).length < 12) {
+      return res.status(400).json({ success: false, error: 'La contraseña debe tener al menos 12 caracteres' });
     }
     const validRole = role === 'admin' ? 'admin' : 'reader';
     const existing = await findUserByUsername(cleanUser);
@@ -1112,7 +1163,7 @@ app.get('/api/health', (req, res) => {
 // -----------------------------------------------------------------------------
 
 // Metrics Endpoint (Local Host + Docker)
-app.get('/api/metrics', async (req, res) => {
+app.get('/api/metrics', requireAuth, async (req, res) => {
   try {
     const hostData = getHostMetrics();
     const containersData = await getDetailedDockerContainers();
@@ -1128,7 +1179,7 @@ app.get('/api/metrics', async (req, res) => {
 });
 
 // Watchdog Latency Endpoint (Objetivos Dinámicos y Configurables)
-app.get('/api/network/watchdog', async (req, res) => {
+app.get('/api/network/watchdog', requireAuth, async (req, res) => {
   try {
     const defaultTargets = [
       { id: 'gateway', label: 'Router MikroTik', host: settings.mikrotikIp || '192.168.88.1', port: 80, enabled: true },
@@ -1239,7 +1290,7 @@ app.get('/api/network/watchdog', async (req, res) => {
 });
 
 // Watchdog Incident History Endpoint
-app.get('/api/network/watchdog/incidents', (req, res) => {
+app.get('/api/network/watchdog/incidents', requireAuth, (req, res) => {
   res.json({
     success: true,
     count: watchdogIncidentHistory.length,
@@ -1275,20 +1326,37 @@ app.post('/api/network/probe', requireAuth, async (req, res) => {
   });
 });
 
-// Container Exec / Web Shell
+// Container Exec / Web Shell (Deshabilitado por defecto por seguridad; requiere ENABLE_CONTAINER_EXEC=true y lista blanca de lectura)
+const ALLOWED_EXEC_BINARIES = new Set(['ps', 'uptime', 'df', 'free', 'ls', 'cat', 'tail', 'head', 'id', 'whoami', 'uname', 'date', 'ss', 'netstat', 'ip', 'ping']);
 app.post(['/api/docker/containers/:id/exec', '/api/containers/:id/exec'], requireAdmin, async (req, res) => {
+  if (String(process.env.ENABLE_CONTAINER_EXEC || 'false').toLowerCase() !== 'true') {
+    return res.status(403).json({
+      success: false,
+      error: 'Web Shell deshabilitada por política de seguridad (ENABLE_CONTAINER_EXEC=false).'
+    });
+  }
   const cId = req.params.id;
   if (!/^[a-zA-Z0-9_\-\.]+$/.test(cId)) {
     return res.status(400).json({ success: false, error: 'Identificador de contenedor inválido' });
   }
   const cmd = (req.body.cmd || '').trim();
   if (!cmd) return res.status(400).json({ success: false, error: 'Comando no proporcionado' });
+  if (/[;&|`$><\n\r]/.test(cmd)) {
+    return res.status(400).json({ success: false, error: 'Caracteres de shell no permitidos en el comando.' });
+  }
+  const baseBin = cmd.split(/\s+/)[0];
+  if (!ALLOWED_EXEC_BINARIES.has(baseBin)) {
+    return res.status(403).json({
+      success: false,
+      error: `Comando '${baseBin}' no permitido. Solo se admiten comandos de diagnóstico de solo lectura.`
+    });
+  }
 
   try {
     const result = await execDockerCommand(cId, cmd);
     res.json(result);
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'Error al ejecutar comando en el contenedor.' });
   }
 });
 
@@ -1604,10 +1672,21 @@ app.get('/api/remote', requireAuth, async (req, res) => {
     return res.status(400).json({ success: false, error: 'Protocolo no permitido. Solo se admite http: o https:' });
   }
 
-  // Protección SSRF: bloquear endpoints de metadatos de nube y direcciones link-local
-  const hostnameLower = urlObj.hostname.toLowerCase();
-  const forbiddenHosts = ['169.254.169.254', 'metadata.google.internal', 'metadata', 'instance-data'];
-  if (forbiddenHosts.includes(hostnameLower) || hostnameLower.endsWith('.internal')) {
+  // Protección SSRF: bloquear loopback, link-local, metadatos de nube y servicios internos Docker
+  const hostnameLower = urlObj.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const forbiddenHosts = new Set([
+    '169.254.169.254', 'metadata.google.internal', 'metadata', 'instance-data',
+    'localhost', '127.0.0.1', '::1', '0.0.0.0', 'db', 'mongo', 'syslog', 'suricata', 'docker-socket-proxy'
+  ]);
+  if (
+    forbiddenHosts.has(hostnameLower) ||
+    hostnameLower.endsWith('.internal') ||
+    hostnameLower.startsWith('127.') ||
+    hostnameLower.startsWith('169.254.') ||
+    hostnameLower.startsWith('fe80:') ||
+    hostnameLower.startsWith('fc') ||
+    hostnameLower.startsWith('fd')
+  ) {
     return res.status(403).json({ success: false, error: 'Destino no permitido por directiva de seguridad SSRF' });
   }
 
@@ -1739,11 +1818,21 @@ app.get('/api/settings', requireAuth, (req, res) => {
 
 app.post('/api/settings', requireAdmin, (req, res) => {
   try {
-    settings = { ...settings, ...req.body };
+    const body = req.body || {};
+    const sanitized = {};
+    if (typeof body.remoteHostUrl === 'string') sanitized.remoteHostUrl = body.remoteHostUrl.trim().slice(0, 255);
+    if (typeof body.mikrotikIp === 'string') sanitized.mikrotikIp = body.mikrotikIp.trim().slice(0, 64);
+    if (typeof body.routerLabel === 'string') sanitized.routerLabel = body.routerLabel.trim().slice(0, 80);
+    if (typeof body.refreshInterval === 'number' && body.refreshInterval >= 1000 && body.refreshInterval <= 300000) {
+      sanitized.refreshInterval = body.refreshInterval;
+    }
+    if (Array.isArray(body.apps)) sanitized.apps = body.apps;
+    if (Array.isArray(body.watchdogTargets)) sanitized.watchdogTargets = body.watchdogTargets;
+    settings = { ...settings, ...sanitized };
     saveSettings();
     res.json({ success: true, settings });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'Error interno al guardar la configuración' });
   }
 });
 
@@ -1795,7 +1884,7 @@ app.post('/api/settings/import', requireAdmin, (req, res) => {
 });
 
 // Watchdog Specific Settings Endpoint
-app.get('/api/settings/watchdog', (req, res) => {
+app.get('/api/settings/watchdog', requireAuth, (req, res) => {
   res.json({ success: true, targets: settings.watchdogTargets || [] });
 });
 
@@ -1813,7 +1902,7 @@ app.post('/api/settings/watchdog', requireAdmin, (req, res) => {
 });
 
 // App Health Check Probe (Con Latencia en Milisegundos en Vivo)
-app.get('/api/apps/health', async (req, res) => {
+app.get('/api/apps/health', requireAuth, async (req, res) => {
   const results = {};
   for (const appItem of settings.apps || []) {
     if (!appItem.enabled) {
@@ -1896,7 +1985,7 @@ const KNOWN_PORT_CATALOG = {
   9000: { name: 'Portainer Docker Manager', service: 'Gestor Web de Contenedores', proto: 'TCP', isHttp: true }
 };
 
-app.get('/api/system/ports', async (req, res) => {
+app.get('/api/system/ports', requireAuth, async (req, res) => {
   try {
     const candidatePortsSet = new Set([80, 443, 8080, 8082, 11470, 27017, 514, 22, 53, 3000, 9000]);
 

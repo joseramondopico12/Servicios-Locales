@@ -20,19 +20,24 @@ const MONGO_URL = process.env.MONGO_URL || 'mongodb://DB:27017/omnivision';
 const SETTINGS_FILE = path.join(path.dirname(LOG_FILE), 'omnivision-settings.json');
 
 // MongoDB Connection
-let db, logsCollection;
-MongoClient.connect(MONGO_URL, { useNewUrlParser: true, useUnifiedTopology: true })
+let db, logsCollection, geoipCollection;
+MongoClient.connect(MONGO_URL)
   .then(client => {
     // Extract DB name from MONGO_URL (e.g. mongodb://host/dbname) or fallback to 'omnivision'
     const dbName = MONGO_URL.split('/').pop().split('?')[0] || 'omnivision';
     db = client.db(dbName);
     logsCollection = db.collection('logs');
+    geoipCollection = db.collection('geoip_cache');
     console.log('✅ Connected to MongoDB');
     
     // Create TTL Index (Expires after 90 days = 7776000 seconds)
     logsCollection.createIndex({ "createdAt": 1 }, { expireAfterSeconds: 7776000 })
       .then(() => console.log('✅ TTL Index verified (90 days retention)'))
       .catch(err => console.error('Error creating TTL index', err));
+
+    // TTL de caché GeoIP (7 días)
+    geoipCollection.createIndex({ "updatedAt": 1 }, { expireAfterSeconds: 604800 }).catch(() => {});
+    geoipCollection.createIndex({ "ip": 1 }, { unique: true }).catch(() => {});
   })
   .catch(err => {
     console.error('❌ MongoDB Connection Error:', err.message);
@@ -1372,7 +1377,7 @@ function parseSyslogLine(rawLine, id) {
 
 // REST Endpoint: Recent logs
 app.get('/api/logs', (req, meRes) => {
-  const limit = parseInt(req.query.limit) || 1000;
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 1000, 1), 10000);
   const rawLines = getLastLogLines(limit);
   const parsed = rawLines.map((line, idx) => parseSyslogLine(line, idx + 1)).filter(Boolean);
   meRes.json({ success: true, count: parsed.length, logs: parsed });
@@ -1530,8 +1535,9 @@ setInterval(() => {
                 broadcastLog(parsed);
                 // Also insert into MongoDB
                 if (logsCollection) {
-                  // Add createdAt for TTL index
-                  parsed.createdAt = new Date(parsed.timestamp);
+                  // Add valid createdAt for TTL index
+                  const parsedDt = new Date(parsed.timestamp);
+                  parsed.createdAt = !isNaN(parsedDt.getTime()) ? parsedDt : new Date();
                   // Remove the transient 'id' since Mongo provides _id
                   const { id, ...mongoDoc } = parsed;
                   logsCollection.insertOne(mongoDoc).catch(err => console.error('DB Insert Error:', err.message));

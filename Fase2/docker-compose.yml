@@ -1,7 +1,13 @@
 # =============================================================================
-# ECOSISTEMA JRDB — FASE 2 (ENTORNO DE PRUEBAS / SERVICIOS-TEST)
+# ECOSISTEMA JRDB — FASE 2 (ENTORNO SIEM + SOAR)
 # STACK: WAZUH SIEM/XDR (Single-Node Optimizado) + N8N AUTOMATION MOTOR (SOAR)
 # =============================================================================
+
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
   # ---------------------------------------------------------------------------
@@ -12,8 +18,10 @@ services:
     container_name: wazuh.indexer
     hostname: wazuh.indexer
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     ports:
-      - "9200:9200"
+      - "127.0.0.1:9200:9200"
     environment:
       - network.host=0.0.0.0
       - node.name=wazuh.indexer
@@ -31,8 +39,15 @@ services:
       nofile:
         soft: 65536
         hard: 65536
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sk -u admin:${WAZUH_INDEXER_PASSWORD:?WAZUH_INDEXER_PASSWORD is required} https://127.0.0.1:9200/_cluster/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
     mem_limit: 2048m
     cpus: 1.5
+    logging: *default-logging
     networks:
       - wazuh_test_net
 
@@ -44,24 +59,27 @@ services:
     container_name: wazuh.manager
     hostname: wazuh.manager
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     depends_on:
-      - wazuh.indexer
+      wazuh.indexer:
+        condition: service_healthy
     ports:
       - "${WAZUH_AGENT_PORT:-1514}:1514"
       - "${WAZUH_ENROLL_PORT:-1515}:1515"
       - "${SYSLOG_TEST_PORT:-15140}:514/udp"
       - "${SYSLOG_TEST_PORT:-15140}:514/tcp"
-      - "${WAZUH_API_PORT:-55000}:55000"
+      - "127.0.0.1:${WAZUH_API_PORT:-55000}:55000"
     environment:
       - INDEXER_URL=https://wazuh.indexer:9200
       - INDEXER_USERNAME=admin
-      - INDEXER_PASSWORD=${WAZUH_INDEXER_PASSWORD:-admin}
-      - FILEBEAT_SSL_VERIFICATION_MODE=none
+      - INDEXER_PASSWORD=${WAZUH_INDEXER_PASSWORD:?WAZUH_INDEXER_PASSWORD is required in .env}
+      - FILEBEAT_SSL_VERIFICATION_MODE=certificate
       - SSL_CERTIFICATE_AUTHORITIES=/etc/ssl/root-ca.pem
       - SSL_CERTIFICATE=/etc/ssl/filebeat.pem
       - SSL_KEY=/etc/ssl/filebeat.key
-      - API_USERNAME=${WAZUH_API_USER:-wazuh-wui}
-      - API_PASSWORD=${WAZUH_API_PASSWORD:-wazuh-wui}
+      - API_USERNAME=${WAZUH_API_USER:?WAZUH_API_USER is required in .env}
+      - API_PASSWORD=${WAZUH_API_PASSWORD:?WAZUH_API_PASSWORD is required in .env}
     volumes:
       - wazuh_api_configuration:/var/ossec/api/configuration
       - wazuh_etc:/var/ossec/etc
@@ -69,11 +87,20 @@ services:
       - wazuh_queue:/var/ossec/queue
       - wazuh_var_multigroups:/var/ossec/var/multigroups
       - wazuh_integrations:/var/ossec/integrations
+      - ./config/wazuh_cluster/decoders/mikrotik_decoders.xml:/var/ossec/etc/decoders/mikrotik_decoders.xml:ro
+      - ./config/wazuh_cluster/rules/mikrotik_rules.xml:/var/ossec/etc/rules/mikrotik_rules.xml:ro
       - ./config/wazuh_indexer_ssl_certs/root-ca.pem:/etc/ssl/root-ca.pem:ro
       - ./config/wazuh_indexer_ssl_certs/admin.pem:/etc/ssl/filebeat.pem:ro
       - ./config/wazuh_indexer_ssl_certs/admin-key.pem:/etc/ssl/filebeat.key:ro
+    healthcheck:
+      test: ["CMD-SHELL", "/var/ossec/bin/wazuh-control status | grep -q 'wazuh-analysisd is running' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
     mem_limit: 2048m
     cpus: 1.5
+    logging: *default-logging
     networks:
       - wazuh_test_net
 
@@ -85,26 +112,37 @@ services:
     container_name: wazuh.dashboard
     hostname: wazuh.dashboard
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     depends_on:
-      - wazuh.indexer
-      - wazuh.manager
+      wazuh.indexer:
+        condition: service_healthy
+      wazuh.manager:
+        condition: service_healthy
     ports:
       - "${WAZUH_DASHBOARD_PORT:-8443}:5601"
     environment:
       - INDEXER_URL=https://wazuh.indexer:9200
       - INDEXER_USERNAME=admin
-      - INDEXER_PASSWORD=${WAZUH_INDEXER_PASSWORD:-admin}
+      - INDEXER_PASSWORD=${WAZUH_INDEXER_PASSWORD:?WAZUH_INDEXER_PASSWORD is required in .env}
       - WAZUH_API_URL=https://wazuh.manager
       - OPENSEARCH_URLS=https://wazuh.indexer:9200
-      - DASHBOARD_USERNAME=kibanaserver
-      - DASHBOARD_PASSWORD=kibanaserver
-      - API_USERNAME=${WAZUH_API_USER:-wazuh-wui}
-      - API_PASSWORD=${WAZUH_API_PASSWORD:-wazuh-wui}
+      - DASHBOARD_USERNAME=${DASHBOARD_USERNAME:?DASHBOARD_USERNAME is required in .env}
+      - DASHBOARD_PASSWORD=${DASHBOARD_PASSWORD:?DASHBOARD_PASSWORD is required in .env}
+      - API_USERNAME=${WAZUH_API_USER:?WAZUH_API_USER is required in .env}
+      - API_PASSWORD=${WAZUH_API_PASSWORD:?WAZUH_API_PASSWORD is required in .env}
     volumes:
       - ./config/wazuh_dashboard/opensearch_dashboards.yml:/usr/share/wazuh-dashboard/config/opensearch_dashboards.yml:ro
       - ./config/wazuh_indexer_ssl_certs:/usr/share/wazuh-dashboard/certs:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sk https://127.0.0.1:5601/api/status || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
     mem_limit: 1024m
     cpus: 1.0
+    logging: *default-logging
     networks:
       - wazuh_test_net
 
@@ -112,36 +150,49 @@ services:
   # 4. N8N WORKFLOW AUTOMATION MOTOR (SOAR + IA + WhatsApp/Telegram Bot)
   # ---------------------------------------------------------------------------
   n8n:
-    image: docker.n8n.io/n8nio/n8n:latest
+    image: docker.n8n.io/n8nio/n8n:1.68.0
     container_name: wazuh_n8n
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     ports:
-      - "${N8N_PORT:-5678}:5678"
+      - "127.0.0.1:${N8N_PORT:-5678}:5678"
     environment:
       - N8N_PORT=5678
       - N8N_PROTOCOL=https
-      - WEBHOOK_URL=https://lace-painting-combinations-paint.trycloudflare.com/
-      - N8N_SECURE_COOKIE=false
+      - WEBHOOK_URL=${N8N_WEBHOOK_URL:?N8N_WEBHOOK_URL is required in .env}
+      - N8N_SECURE_COOKIE=true
       - GENERIC_TIMEZONE=${TZ:-Europe/Madrid}
       - TZ=${TZ:-Europe/Madrid}
       - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
     volumes:
       - n8n_data:/home/node/.n8n
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:5678/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     mem_limit: 768m
     cpus: 1.0
+    logging: *default-logging
     networks:
       - wazuh_test_net
 
   # ---------------------------------------------------------------------------
-  # 5. CLOUDFLARE TUNNEL (Enlace HTTPS Gratuito y Seguro para Telegram)
+  # 5. CLOUDFLARE NAMED TUNNEL (Zero Trust con token en .env, sin Quick Tunnel)
   # ---------------------------------------------------------------------------
   cloudflared:
-    image: cloudflare/cloudflared:latest
+    image: cloudflare/cloudflared:2024.11.1
     container_name: wazuh_cloudflared
     restart: unless-stopped
-    command: tunnel --no-autoupdate --url http://wazuh_n8n:5678
+    security_opt:
+      - no-new-privileges:true
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:?CLOUDFLARE_TUNNEL_TOKEN is required in .env}
     depends_on:
-      - n8n
+      n8n:
+        condition: service_healthy
+    logging: *default-logging
     networks:
       - wazuh_test_net
 

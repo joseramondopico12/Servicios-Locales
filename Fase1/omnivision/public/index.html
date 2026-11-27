@@ -90,29 +90,29 @@
       </div>
     </header>
 
-    <!-- Suricata IDS Intrusion Alert Banner (Exact Match to Mockup) -->
-    <div class="ids-alert-banner" id="idsAlertBanner">
+    <!-- Suricata IDS Intrusion Alert Banner (Oculto por defecto hasta recibir alerta real) -->
+    <div class="ids-alert-banner" id="idsAlertBanner" style="display: none;">
       <div class="ids-alert-left">
         <span class="ids-pulse-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg></span>
         <div class="ids-alert-info">
           <div class="ids-alert-top">
             <span class="ids-tag-crit">SURICATA IDS INTRUSION ALERT</span>
-            <span class="ids-alert-timestamp" id="idsAlertTimestamp">LIVE &bull; Prioridad 1 [CRÍTICO]</span>
+            <span class="ids-alert-timestamp" id="idsAlertTimestamp">Sin alertas activas</span>
           </div>
           <p class="ids-alert-msg" id="idsAlertMsg">
-            [CRITICAL] ET MALWARE Win32/Zbot Suspicious Inbound Activity (CVE-2018-0243)
+            Esperando eventos de la sonda IDS...
           </p>
         </div>
       </div>
       <div class="ids-alert-right">
         <div class="ids-endpoints-flow">
-          <span class="flow-src" id="idsAlertSrc">185.112.98.24 (Russia)</span>
+          <span class="flow-src" id="idsAlertSrc">--</span>
           <span class="flow-arrow">&rarr;</span>
-          <span class="flow-dst" id="idsAlertDst">192.168.88.1 (Router)</span>
+          <span class="flow-dst" id="idsAlertDst">--</span>
         </div>
         <span class="ids-severity-badge high" id="idsAlertSeverity">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-          High Severity
+          Monitorizando
         </span>
       </div>
     </div>
@@ -535,7 +535,11 @@ add action=mikrovisionsyslog topics=system</pre>
             </thead>
             <tbody id="histLogsTbody">
               <tr class="empty-row">
-                <td colspan="5" style="padding: 40px;">Utiliza los filtros de arriba para buscar en la base de datos (se munospace; font-size: 0.75rem; color: #94a3b8; line-height: 1.5; white-space: pre-wrap; word-break: break-all;">Cargando registros del contenedor...</pre>
+                <td colspan="5" style="padding: 40px;">Utiliza los filtros de arriba para buscar en la base de datos histórica.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   </div>

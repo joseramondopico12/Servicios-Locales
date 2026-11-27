@@ -73,14 +73,14 @@ document.addEventListener('DOMContentLoaded', () => {
   let authToken = localStorage.getItem('omnivision_token') || '';
 
   if (authToken) {
-    // Attempt auto-login if token exists
-    doLogin(authToken, true);
+    // Validar token almacenado mediante /api/auth/me sin consumir intentos de login
+    verifyStoredSession();
   }
 
   loginForm.addEventListener('submit', (e) => {
     e.preventDefault();
     const pwd = loginPassword.value;
-    doLogin(pwd, false);
+    doLogin(pwd);
   });
 
   function initMap() {
@@ -97,6 +97,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   const geoIpCache = {};
+  let appSettings = {};
 
   async function plotIpOnMap(ip, severity) {
     if (!worldMap || !ip || ip.startsWith('192.168.') || ip.startsWith('10.') || ip.match(/^172\.(1[6-9]|2[0-9]|3[0-1])\./)) return;
@@ -144,9 +145,38 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function doLogin(password, isAuto) {
+  function startAuthenticatedApp() {
+    loginModal.classList.remove('active');
+    mainApp.style.display = 'flex';
+    initMap();
+    fetchSettings();
+    fetchInitialLogs();
+    fetchSuricataRulesStatus();
+    connectWebSocket();
+  }
+
+  function verifyStoredSession() {
+    fetch('/api/auth/me', {
+      headers: { 'Authorization': `Bearer ${authToken}` }
+    })
+    .then(res => res.ok ? res.json() : { success: false })
+    .then(data => {
+      if (data && data.success) {
+        startAuthenticatedApp();
+      } else {
+        localStorage.removeItem('omnivision_token');
+        authToken = '';
+      }
+    })
+    .catch(() => {
+      localStorage.removeItem('omnivision_token');
+      authToken = '';
+    });
+  }
+
+  function doLogin(password) {
     const btn = document.getElementById('btnLogin');
-    if(btn) btn.textContent = 'Verificando...';
+    if (btn) btn.textContent = 'Verificando...';
     
     fetch('/api/login', {
       method: 'POST',
@@ -158,28 +188,18 @@ document.addEventListener('DOMContentLoaded', () => {
       if (data.success) {
         authToken = data.token;
         localStorage.setItem('omnivision_token', authToken);
-        loginModal.classList.remove('active');
-        mainApp.style.display = 'flex';
-        
-        // Start app
-        initMap();
-        fetchSettings();
-        fetchInitialLogs();
-        connectWebSocket();
+        loginError.textContent = '';
+        if (btn) btn.textContent = 'Desbloquear Panel';
+        startAuthenticatedApp();
       } else {
-        if (!isAuto) {
-          loginError.textContent = 'Contraseña incorrecta';
-          if(btn) btn.textContent = 'Desbloquear Panel';
-          loginPassword.value = '';
-        } else {
-          localStorage.removeItem('omnivision_token');
-          authToken = '';
-        }
+        loginError.textContent = data.error || 'Contraseña incorrecta';
+        if (btn) btn.textContent = 'Desbloquear Panel';
+        loginPassword.value = '';
       }
     })
     .catch(err => {
-      if (!isAuto) loginError.textContent = 'Error de conexión al servidor';
-      if(btn) btn.textContent = 'Desbloquear Panel';
+      loginError.textContent = 'Error de conexión al servidor';
+      if (btn) btn.textContent = 'Desbloquear Panel';
     });
   }
 
@@ -1164,7 +1184,10 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function fetchSuricataRulesStatus() {
-    fetch('/api/suricata/rules-status')
+    if (!authToken) return;
+    fetch('/api/suricata/rules-status', {
+      headers: { 'Authorization': `Bearer ${authToken}` }
+    })
       .then(res => res.json())
       .then(data => {
         if (data.success) {
@@ -1173,9 +1196,6 @@ document.addEventListener('DOMContentLoaded', () => {
       })
       .catch(e => console.warn('No se pudo obtener estado de Suricata:', e));
   }
-
-  // Carga inicial del estado de reglas
-  fetchSuricataRulesStatus();
 
   btnSettings.addEventListener('click', () => {
     fetch('/api/settings', {
@@ -1358,7 +1378,15 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  // Export to CSV Feature
+  // Export to CSV Feature (protegido contra CSV Formula Injection)
+  function sanitizeCsvCell(val) {
+    let s = String(val == null ? '' : val);
+    if (/^[=+\-@\t\r]/.test(s)) {
+      s = "'" + s;
+    }
+    return s.replace(/"/g, '""');
+  }
+
   btnExportCsv.addEventListener('click', () => {
     if (logsStore.length === 0) return;
     
@@ -1367,8 +1395,7 @@ document.addEventListener('DOMContentLoaded', () => {
     
     // Add all stored logs
     logsStore.forEach(log => {
-      const msg = (log.message || '').replace(/"/g, '""'); // Escape double quotes
-      csv += `"${log.timestamp}","${log.host}","${log.topics}","${log.severity}","${msg}"\n`;
+      csv += `"${sanitizeCsvCell(log.timestamp)}","${sanitizeCsvCell(log.host)}","${sanitizeCsvCell(log.topics)}","${sanitizeCsvCell(log.severity)}","${sanitizeCsvCell(log.message)}"\n`;
     });
     
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });

@@ -827,22 +827,29 @@ document.addEventListener('DOMContentLoaded', () => {
       const netTxMb = c.net_tx_mb || 0;
       const isLocal = currentTarget === 'local';
 
+      const safeName = escapeHtml(c.name || '');
+      const safeId = escapeHtml(c.id || '');
+      const safeFullId = escapeHtml(c.full_id || c.id || '');
+      const safeImage = escapeHtml(c.image || '');
+      const safeState = escapeHtml((c.state || 'UNKNOWN').toUpperCase());
+      const safeStatus = escapeHtml(c.status || '--');
+      const safePorts = escapeHtml(c.ports || '-');
       return `
         <tr>
           <td>
             <div style="display: flex; align-items: center; gap: 8px;">
               <i class="fa-brands fa-docker text-cyan" style="font-size: 1.1rem;"></i>
               <div>
-                <strong style="color: #fff; font-size: 0.85rem;">${c.name}</strong>
-                <div class="font-mono" style="font-size: 0.68rem; color: var(--text-muted);">${c.id}</div>
+                <strong style="color: #fff; font-size: 0.85rem;">${safeName}</strong>
+                <div class="font-mono" style="font-size: 0.68rem; color: var(--text-muted);">${safeId}</div>
               </div>
             </div>
           </td>
-          <td class="font-mono text-dim" style="font-size: 0.72rem;">${c.image}</td>
+          <td class="font-mono text-dim" style="font-size: 0.72rem;">${safeImage}</td>
           <td>
-            <span class="container-badge ${badgeClass}">${(c.state || 'UNKNOWN').toUpperCase()}</span>
+            <span class="container-badge ${badgeClass}">${safeState}</span>
           </td>
-          <td class="font-mono text-dim" style="font-size: 0.72rem;">${c.status || '--'}</td>
+          <td class="font-mono text-dim" style="font-size: 0.72rem;">${safeStatus}</td>
           <td style="min-width: 90px;">
             <span class="font-mono" style="font-weight: 700; color: ${cpu > 50 ? 'var(--red)' : 'var(--cyan)'};">${cpu}%</span>
             <div class="mini-bar-bg">
@@ -858,24 +865,24 @@ document.addEventListener('DOMContentLoaded', () => {
           <td class="font-mono text-dim" style="font-size: 0.72rem;">
             ⬇ ${netRxMb} MB / ⬆ ${netTxMb} MB
           </td>
-          <td class="font-mono text-emerald" style="font-size: 0.72rem;">${c.ports || '-'}</td>
+          <td class="font-mono text-emerald" style="font-size: 0.72rem;">${safePorts}</td>
           <td class="text-right" style="white-space: nowrap;">
             ${isLocal ? `
-              <button onclick="openContainerTerminal('${c.full_id || c.id}', '${c.name}')" class="btn btn-secondary btn-sm" style="background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.35); color: #34d399; margin-right: 4px;" title="Abrir terminal interactiva">
+              <button onclick="openContainerTerminal('${safeFullId}', '${safeName}')" class="btn btn-secondary btn-sm" style="background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.35); color: #34d399; margin-right: 4px;" title="Abrir terminal interactiva" aria-label="Abrir terminal de ${safeName}">
                 <i class="fa-solid fa-terminal"></i> Shell
               </button>
-              <button onclick="openContainerLogs('${c.full_id || c.id}', '${c.name}')" class="btn btn-secondary btn-sm" style="margin-right: 4px;" title="Ver logs en vivo">
+              <button onclick="openContainerLogs('${safeFullId}', '${safeName}')" class="btn btn-secondary btn-sm" style="margin-right: 4px;" title="Ver logs en vivo" aria-label="Ver logs de ${safeName}">
                 <i class="fa-solid fa-file-lines"></i> Logs
               </button>
-              <button onclick="restartContainer('${c.full_id || c.id}', '${c.name}')" class="container-action-btn action-restart" style="margin-right: 4px;" title="Reiniciar contenedor">
+              <button onclick="restartContainer('${safeFullId}', '${safeName}')" class="container-action-btn action-restart" style="margin-right: 4px;" title="Reiniciar contenedor" aria-label="Reiniciar ${safeName}">
                 <i class="fa-solid fa-arrows-rotate"></i>
               </button>
               ${isRunning ? `
-                <button onclick="stopContainer('${c.full_id || c.id}', '${c.name}')" class="container-action-btn action-stop" title="Detener contenedor">
+                <button onclick="stopContainer('${safeFullId}', '${safeName}')" class="container-action-btn action-stop" title="Detener contenedor" aria-label="Detener ${safeName}">
                   <i class="fa-solid fa-stop"></i>
                 </button>
               ` : `
-                <button onclick="startContainer('${c.full_id || c.id}', '${c.name}')" class="container-action-btn action-start" title="Iniciar contenedor">
+                <button onclick="startContainer('${safeFullId}', '${safeName}')" class="container-action-btn action-start" title="Iniciar contenedor" aria-label="Iniciar ${safeName}">
                   <i class="fa-solid fa-play"></i>
                 </button>
               `}
@@ -984,7 +991,7 @@ document.addEventListener('DOMContentLoaded', () => {
   window.restartContainer = async function(cId, cName) {
     if (!confirm(`¿Estás seguro de que deseas reiniciar el contenedor '${cName}'?`)) return;
     try {
-      const resp = await fetch(`/api/docker/containers/${cId}/restart`, { method: 'POST' });
+      const resp = await fetch(`/api/containers/${encodeURIComponent(cId)}/restart`, { method: 'POST' });
       if (resp.ok) {
         fetchMetrics();
       } else {
@@ -997,7 +1004,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   window.startContainer = async function(cId, cName) {
     try {
-      const resp = await fetch(`/api/docker/containers/${cId}/start`, { method: 'POST' });
+      const resp = await fetch(`/api/containers/${encodeURIComponent(cId)}/start`, { method: 'POST' });
       if (resp.ok) {
         fetchMetrics();
       } else {
@@ -1011,7 +1018,7 @@ document.addEventListener('DOMContentLoaded', () => {
   window.stopContainer = async function(cId, cName) {
     if (!confirm(`¿Estás seguro de que deseas detener el contenedor '${cName}'?`)) return;
     try {
-      const resp = await fetch(`/api/docker/containers/${cId}/stop`, { method: 'POST' });
+      const resp = await fetch(`/api/containers/${encodeURIComponent(cId)}/stop`, { method: 'POST' });
       if (resp.ok) {
         fetchMetrics();
       } else {
@@ -1060,26 +1067,48 @@ document.addEventListener('DOMContentLoaded', () => {
           return;
         }
 
-        backupsTbody.innerHTML = backups.map(b => `
+  window.downloadBackup = async function(filename) {
+    try {
+      const resp = await fetch(`/api/database/backups/${encodeURIComponent(filename)}`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      alert(`Error descargando backup: ${e.message}`);
+    }
+  };
+
+        backupsTbody.innerHTML = backups.map(b => {
+          const safeFile = escapeHtml(b.filename || '');
+          const safeCreated = escapeHtml(b.created_formatted || b.created_at || '');
+          return `
           <tr>
             <td>
               <div style="display: flex; align-items: center; gap: 8px;">
                 <i class="fa-solid fa-file-zipper text-amber"></i>
-                <span class="font-mono" style="font-weight: 700; color: #fff;">${b.filename}</span>
+                <span class="font-mono" style="font-weight: 700; color: #fff;">${safeFile}</span>
               </div>
             </td>
-            <td class="font-mono text-cyan">${b.size_mb} MB</td>
-            <td class="font-mono text-dim">${b.created_formatted || b.created_at}</td>
+            <td class="font-mono text-cyan">${escapeHtml(String(b.size_mb))} MB</td>
+            <td class="font-mono text-dim">${safeCreated}</td>
             <td class="text-right">
-              <a href="/api/database/backups/${encodeURIComponent(b.filename)}?token=${encodeURIComponent(localStorage.getItem(AUTH_TOKEN_KEY) || '')}" download class="btn btn-primary btn-sm" style="margin-right: 4px;">
+              <button onclick="downloadBackup('${safeFile}')" class="btn btn-primary btn-sm" style="margin-right: 4px;" aria-label="Descargar ${safeFile}">
                 <i class="fa-solid fa-download"></i> Descargar
-              </a>
-              <button onclick="deleteBackup('${b.filename}')" class="btn btn-secondary btn-sm" style="color: var(--red);">
+              </button>
+              <button onclick="deleteBackup('${safeFile}')" class="btn btn-secondary btn-sm" style="color: var(--red);" aria-label="Eliminar ${safeFile}">
                 <i class="fa-solid fa-trash"></i>
               </button>
             </td>
           </tr>
-        `).join('');
+        `;
+        }).join('');
       }
     } catch (e) {
       backupsTbody.innerHTML = `<tr><td colspan="4" class="table-loading text-red">Error cargando backups: ${e.message}</td></tr>`;
