@@ -118,20 +118,22 @@ services:
       - wazuh_test_net
 
   # ---------------------------------------------------------------------------
-  # 4. N8N WORKFLOW AUTOMATION MOTOR (SOAR + IA + WhatsApp/Telegram Bot)
+  # 4. N8N WORKFLOW AUTOMATION MOTOR (100% Local — Sin exposición a Internet)
   # ---------------------------------------------------------------------------
   n8n:
-    image: docker.n8n.io/n8nio/n8n:latest
+    image: docker.n8n.io/n8nio/n8n:2.49.8
     container_name: wazuh_n8n
+    hostname: wazuh_n8n
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
     ports:
       - "${N8N_PORT:-5678}:5678"
     environment:
+      - N8N_HOST=${N8N_HOST:-localhost}
       - N8N_PORT=5678
       - N8N_PROTOCOL=${N8N_PROTOCOL:-http}
-      - WEBHOOK_URL=${N8N_WEBHOOK_URL:-http://localhost:5678/}
+      - WEBHOOK_URL=${N8N_WEBHOOK_URL:-http://wazuh_n8n:5678/}
       - N8N_SECURE_COOKIE=${N8N_SECURE_COOKIE:-false}
       - GENERIC_TIMEZONE=${TZ:-Europe/Madrid}
       - TZ=${TZ:-Europe/Madrid}
@@ -154,20 +156,40 @@ services:
     cpus: 1.0
     logging: *default-logging
     networks:
-      - wazuh_test_net
+      wazuh_test_net:
+        aliases:
+          - n8n
+          - wazuh_n8n
 
   # ---------------------------------------------------------------------------
-  # 5. CLOUDFLARE TUNNEL (Enlace HTTPS Gratuito y Seguro para Telegram)
+  # 5. TELEGRAM LOCAL POLLER (OPCIONAL — Cero exposición a Internet)
+  # Hace long-polling saliente a Telegram y reenvía a n8n por red interna.
+  # Arranque: docker compose --profile telegram-local up -d
   # ---------------------------------------------------------------------------
-  cloudflared:
-    image: cloudflare/cloudflared:latest
-    container_name: wazuh_cloudflared
+  telegram-poller:
+    image: node:20-alpine
+    container_name: wazuh_telegram_poller
+    profiles: ["telegram-local"]
     restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
     security_opt:
       - no-new-privileges:true
-    command: tunnel --no-autoupdate --url http://wazuh_n8n:5678
+    cap_drop:
+      - ALL
     depends_on:
-      - n8n
+      n8n:
+        condition: service_healthy
+    environment:
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - N8N_WEBHOOK_TARGET=${N8N_TELEGRAM_WEBHOOK_TARGET:-http://wazuh_n8n:5678/webhook/telegram-bot}
+      - TELEGRAM_WEBHOOK_SECRET=${TELEGRAM_WEBHOOK_SECRET:-}
+      - TELEGRAM_ALLOWED_CHAT_IDS=${TELEGRAM_ALLOWED_CHAT_IDS:-}
+    volumes:
+      - ./telegram-poller/poller.mjs:/app/poller.mjs:ro
+    command: ["node", "/app/poller.mjs"]
+    mem_limit: 128m
+    cpus: 0.25
     logging: *default-logging
     networks:
       - wazuh_test_net
