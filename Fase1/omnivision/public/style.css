@@ -1893,35 +1893,35 @@ body {
 /* Modern Fiber-Optic Comet Beam on Leaflet SVG Overlay */
 @keyframes cometTravel {
   0% {
-    stroke-dashoffset: 118;
+    stroke-dashoffset: 124;
     opacity: 0;
   }
-  12% {
-    opacity: 0.78;
+  10% {
+    opacity: 1;
   }
-  85% {
-    opacity: 0.72;
+  88% {
+    opacity: 0.95;
   }
   100% {
-    stroke-dashoffset: -18;
+    stroke-dashoffset: -24;
     opacity: 0;
   }
 }
 
 .attack-arc-base {
-  filter: drop-shadow(0 0 2px rgba(224, 90, 109, 0.25));
+  filter: drop-shadow(0 0 3px rgba(240, 100, 120, 0.4));
 }
 
 .attack-arc-line {
-  stroke-dasharray: 15 105;
-  filter: drop-shadow(0 0 4px rgba(224, 90, 109, 0.55));
-  animation: cometTravel 2.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  stroke-dasharray: 24 96;
+  filter: drop-shadow(0 0 6px rgba(251, 113, 133, 0.85));
+  animation: cometTravel 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 .attack-arc-crit {
-  stroke-dasharray: 18 102;
-  filter: drop-shadow(0 0 6px rgba(244, 63, 94, 0.75));
-  animation: cometTravel 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  stroke-dasharray: 28 92;
+  filter: drop-shadow(0 0 8px rgba(255, 77, 109, 0.95));
+  animation: cometTravel 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 /* Quick Action Buttons on Top IP Rows */

@@ -192,14 +192,14 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    const arcColor = isCrit ? '#f43f5e' : '#e05a6d';
+    const arcColor = isCrit ? '#ff4d6d' : '#f06478';
     const arcPoints = buildCurvedArc(fromCoords, HOME_COORDS, 36);
 
-    // 1. Ultra-thin gossamer fiber-optic guide curve (no dashes)
+    // 1. Clearly visible smooth fiber-optic guide curve
     const baseArc = L.polyline(arcPoints, {
       color: arcColor,
-      weight: isCrit ? 1.2 : 0.9,
-      opacity: isCrit ? 0.24 : 0.16,
+      weight: isCrit ? 2.0 : 1.6,
+      opacity: isCrit ? 0.48 : 0.38,
       lineCap: 'round',
       interactive: false,
       className: 'attack-arc-base'
@@ -207,9 +207,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 2. Sleek traveling comet / data-packet beam along the curve
     const pulseArc = L.polyline(arcPoints, {
-      color: arcColor,
-      weight: isCrit ? 2.4 : 1.8,
-      opacity: isCrit ? 0.85 : 0.65,
+      color: isCrit ? '#ff6b81' : '#fb7185',
+      weight: isCrit ? 3.4 : 2.8,
+      opacity: 0.95,
       lineCap: 'round',
       interactive: false,
       className: isCrit ? 'attack-arc-crit' : 'attack-arc-line'
