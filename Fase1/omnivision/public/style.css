@@ -1832,3 +1832,120 @@ body {
     max-height: 340px;
   }
 }
+
+/* Top Countries Bar inside Radar */
+.radar-countries-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 6px 10px;
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 8px;
+  font-size: 0.74rem;
+}
+
+.radar-countries-label {
+  color: #94a3b8;
+  font-weight: 600;
+  margin-right: 2px;
+}
+
+.radar-countries-empty {
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+
+.country-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  color: #fecaca;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+/* Animated Attack Arc Lines on Leaflet SVG Overlay */
+@keyframes dashFlow {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+.attack-arc-line {
+  stroke-dasharray: 6 6;
+  animation: dashFlow 1.4s linear infinite;
+}
+
+.attack-arc-crit {
+  stroke-dasharray: 7 5;
+  animation: dashFlow 0.85s linear infinite;
+}
+
+/* Quick Action Buttons on Top IP Rows */
+.attacker-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.attacker-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.btn-ip-action {
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  color: #cbd5e1;
+  border-radius: 5px;
+  padding: 2px 5px;
+  font-size: 0.72rem;
+  line-height: 1.2;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.18s ease;
+}
+
+.btn-ip-action:hover {
+  border-color: var(--primary-cyan);
+  color: var(--primary-cyan);
+  background: rgba(0, 242, 254, 0.12);
+}
+
+.btn-ip-action.btn-mk-block:hover {
+  border-color: #f59e0b;
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+}
+
+/* Enhanced SOC Fullscreen Mode */
+body.soc-mode-active .telemetry-section,
+body.soc-mode-active .analytics-row,
+body.soc-mode-active .siem-query-bar,
+body.soc-mode-active .footer {
+  display: none !important;
+}
+
+body.soc-mode-active .radar-body,
+body.soc-mode-active .world-map-canvas {
+  min-height: 54vh;
+  height: 54vh;
+}
+
+body.soc-mode-active .top-ips-body {
+  min-height: 50vh;
+  max-height: 50vh;
+}

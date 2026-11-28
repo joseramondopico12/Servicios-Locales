@@ -152,6 +152,56 @@ document.addEventListener('DOMContentLoaded', () => {
     el.textContent = `${count} ${count === 1 ? 'IP externa' : 'IPs externas'}`;
   }
 
+  const HOME_COORDS = [40.4168, -3.7038]; // Ubicación base del router (España)
+  const mapArcs = {}; // Animated attack lines by IP
+
+  function updateRadarCountriesBar() {
+    const bar = document.getElementById('radarTopCountries');
+    if (!bar) return;
+    const countryCounts = {};
+    Object.keys(mapMarkers).forEach(ip => {
+      const geo = geoIpCache[ip];
+      if (!geo || !geo.country || geo.country === 'LAN' || geo.country === 'UNK') return;
+      const code = geo.country;
+      if (!countryCounts[code]) {
+        countryCounts[code] = { code, name: geo.country_name || code, count: 0 };
+      }
+      countryCounts[code].count++;
+    });
+
+    const topCountries = Object.values(countryCounts).sort((a, b) => b.count - a.count).slice(0, 6);
+    if (topCountries.length === 0) {
+      bar.innerHTML = '<span class="radar-countries-label">Top Países:</span><span class="radar-countries-empty">Esperando tráfico externo...</span>';
+      return;
+    }
+
+    const pills = topCountries.map(c => {
+      const flag = getFlagEmoji(c.code);
+      const safeName = escapeHtmlSafe(c.name);
+      const safeCode = escapeHtmlSafe(c.code);
+      return `<span class="country-pill" title="${safeName}">${flag} ${safeCode} (${c.count})</span>`;
+    }).join('');
+    bar.innerHTML = `<span class="radar-countries-label">Top Países:</span>${pills}`;
+  }
+
+  function focusIpOnRadar(ip) {
+    if (!worldMap || !ip) return;
+    const marker = mapMarkers[ip];
+    if (marker) {
+      const latlng = marker.getLatLng();
+      worldMap.flyTo(latlng, 5, { duration: 1.0 });
+      marker.openPopup();
+    } else if (!isPrivateIp(ip)) {
+      plotIpOnMap(ip, 'warning').then(() => {
+        const m = mapMarkers[ip];
+        if (m) {
+          worldMap.flyTo(m.getLatLng(), 5, { duration: 1.0 });
+          m.openPopup();
+        }
+      });
+    }
+  }
+
   function initMap() {
     if (document.getElementById('worldMap') && !worldMap) {
       worldMap = L.map('worldMap', { zoomControl: true }).setView([25, 10], 2);
@@ -162,6 +212,17 @@ document.addEventListener('DOMContentLoaded', () => {
         className: 'dark-map-tiles',
         maxZoom: 19
       }).addTo(worldMap);
+
+      // Home Router Marker
+      const homeMarker = L.circleMarker(HOME_COORDS, {
+        radius: 7,
+        fillColor: '#00f2fe',
+        color: '#ffffff',
+        weight: 2,
+        opacity: 1,
+        fillOpacity: 0.9
+      }).addTo(worldMap);
+      homeMarker.bindPopup('<div style="background:#121a2c; color:#fff; border-radius:4px; padding:4px;"><strong style="color:#00f2fe">🛡️ Router MikroTik (Destino)</strong><br>OmniVision SOC</div>');
 
       const btnResetRadar = document.getElementById('btnResetRadar');
       if (btnResetRadar) {
@@ -181,10 +242,33 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   const geoIpCache = {};
+  const geoIpInFlight = {};
   let appSettings = {};
 
+  async function fetchBackendGeoIp(ip) {
+    if (geoIpCache[ip]) return geoIpCache[ip];
+    if (geoIpInFlight[ip]) return geoIpInFlight[ip];
+    geoIpInFlight[ip] = (async () => {
+      try {
+        const res = await fetch(`/api/geoip/${encodeURIComponent(ip)}`, {
+          headers: { 'Authorization': `Bearer ${authToken}` }
+        });
+        if (!res.ok) return null;
+        const data = await res.json();
+        if (data && data.success) {
+          geoIpCache[ip] = data;
+          return data;
+        }
+      } catch (e) {}
+      return null;
+    })().finally(() => {
+      delete geoIpInFlight[ip];
+    });
+    return geoIpInFlight[ip];
+  }
+
   async function plotIpOnMap(ip, severity) {
-    if (!worldMap || !ip || ip.startsWith('192.168.') || ip.startsWith('10.') || ip.match(/^172\.(1[6-9]|2[0-9]|3[0-1])\./)) return;
+    if (!worldMap || !ip || isPrivateIp(ip)) return;
     
     // Avoid re-plotting immediately if we already plotted it
     if (mapMarkers[ip]) {
@@ -194,36 +278,48 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     try {
-      let geo = geoIpCache[ip];
-      if (!geo) {
-        // We use ip-api.com for free fast lookups (Note: HTTP only if not PRO, but we use HTTPS if domain supports it, else we fallback to ipapi.co)
-        const res = await fetch(`https://ipapi.co/${ip}/json/`);
-        geo = await res.json();
-        if (geo.error) return;
-        geoIpCache[ip] = geo;
-      }
+      const geo = await fetchBackendGeoIp(ip);
+      if (!geo || geo.private || geo.latitude === null || geo.longitude === null) return;
 
-      const color = severity === 'critical' ? '#ef4444' : '#f59e0b';
+      const isCrit = severity === 'critical';
+      const color = isCrit ? '#ef4444' : '#f59e0b';
       
       const marker = L.circleMarker([geo.latitude, geo.longitude], {
-        radius: 6,
+        radius: isCrit ? 7 : 6,
         fillColor: color,
         color: '#fff',
         weight: 1,
         opacity: 1,
-        fillOpacity: 0.8
+        fillOpacity: 0.85
       }).addTo(worldMap);
 
+      const safeIp = escapeHtmlSafe(ip);
+      const safeCity = escapeHtmlSafe(geo.city || '');
+      const safeCountry = escapeHtmlSafe(geo.country_name || geo.country || '');
+      const safeOrg = escapeHtmlSafe(geo.org || 'N/A');
+
       marker.bindPopup(`
-        <div style="background:#121a2c; color:#fff; border-radius:4px; padding:4px;">
-          <strong style="color:#00f2fe">${ip}</strong><br>
-          ${geo.city}, ${geo.country_name} ${geo.country}<br>
-          ISP: ${geo.org}
+        <div style="background:#121a2c; color:#fff; border-radius:4px; padding:6px;">
+          <strong style="color:#00f2fe">${safeIp}</strong><br>
+          ${safeCity ? `${safeCity}, ` : ''}${safeCountry}<br>
+          <span style="font-size:0.75rem; color:#94a3b8;">ISP: ${safeOrg}</span>
         </div>
       `);
 
+      // Animated attack line from attacker origin to Home Router
+      if (!mapArcs[ip]) {
+        const arc = L.polyline([[geo.latitude, geo.longitude], HOME_COORDS], {
+          color: color,
+          weight: isCrit ? 2 : 1.4,
+          opacity: isCrit ? 0.7 : 0.45,
+          className: isCrit ? 'attack-arc-crit' : 'attack-arc-line'
+        }).addTo(worldMap);
+        mapArcs[ip] = arc;
+      }
+
       mapMarkers[ip] = marker;
       updateRadarThreatCounter();
+      updateRadarCountriesBar();
       
     } catch (err) {
       console.error('GeoIP Error:', err);
@@ -603,14 +699,13 @@ document.addEventListener('DOMContentLoaded', () => {
   const geoCache = {};
 
   async function resolveGeoIP(ip) {
-    if (ip.startsWith('192.168.') || ip.startsWith('10.') || ip.match(/^172\.(1[6-9]|2[0-9]|3[0-1])\./)) {
+    if (isPrivateIp(ip)) {
       geoCache[ip] = { code: 'LAN', emoji: '🏠' };
       return;
     }
     try {
-      const res = await fetch(`https://get.geojs.io/v1/ip/country/${ip}.json`);
-      if (res.ok) {
-        const data = await res.json();
+      const data = await fetchBackendGeoIp(ip);
+      if (data && data.country && data.country !== 'UNK') {
         geoCache[ip] = { code: data.country, emoji: getFlagEmoji(data.country) };
         return;
       }
@@ -718,6 +813,14 @@ document.addEventListener('DOMContentLoaded', () => {
         ? '<span class="ip-scope-badge ids">IDS</span>'
         : '';
 
+      const externalActions = att.isExternal
+        ? `<div class="attacker-actions">
+            <button type="button" class="btn-ip-action btn-locate-ip" data-ip="${safeIp}" title="Enfocar en el Radar Mundial">📍</button>
+            <a class="btn-ip-action btn-intel-ip" href="https://www.abuseipdb.com/check/${encodeURIComponent(att.srcIp)}" target="_blank" rel="noopener noreferrer" title="Consultar reputación en AbuseIPDB">🔍</a>
+            <button type="button" class="btn-ip-action btn-mk-block" data-ip="${safeIp}" title="Copiar comando MikroTik de bloqueo (blacklist)">🛡️</button>
+          </div>`
+        : '';
+
       return `
       <div class="attacker-row ${scopeClass}" data-filter-ip="${safeIp}" title="Clic para filtrar logs por ${safeIp}">
         <div>
@@ -729,16 +832,48 @@ document.addEventListener('DOMContentLoaded', () => {
           </div>
           <div class="attacker-dest">hacia ${safeTarget}</div>
         </div>
-        <div class="attacker-count">${att.count} int.</div>
+        <div class="attacker-right">
+          ${externalActions}
+          <div class="attacker-count">${att.count} int.</div>
+        </div>
       </div>
     `}).join('');
 
     topAttackersBody.innerHTML = html;
   }
 
-  // Handle Copy IP and Click-to-Filter clicks via event delegation
+  // Handle Copy IP, Locate on Radar, MikroTik Block, Threat Intel, and Click-to-Filter
   const topAttackersBodyElement = document.getElementById('topAttackersBody');
   topAttackersBodyElement.addEventListener('click', (e) => {
+    const intelLink = e.target.closest('.btn-intel-ip');
+    if (intelLink) {
+      e.stopPropagation();
+      return;
+    }
+
+    const locateBtn = e.target.closest('.btn-locate-ip');
+    if (locateBtn) {
+      e.stopPropagation();
+      const ip = locateBtn.getAttribute('data-ip');
+      focusIpOnRadar(ip);
+      return;
+    }
+
+    const mkBtn = e.target.closest('.btn-mk-block');
+    if (mkBtn) {
+      e.stopPropagation();
+      const ip = mkBtn.getAttribute('data-ip');
+      const cmd = `/ip firewall address-list add list=blacklist address=${ip} comment="OmniVision-Block"`;
+      navigator.clipboard.writeText(cmd).then(() => {
+        const originalHtml = mkBtn.innerHTML;
+        mkBtn.innerHTML = '✅';
+        setTimeout(() => {
+          mkBtn.innerHTML = originalHtml;
+        }, 1500);
+      }).catch(err => console.error('Error copying MikroTik rule: ', err));
+      return;
+    }
+
     const btn = e.target.closest('.btn-copy-ip');
     if (btn) {
       e.stopPropagation();
@@ -1530,6 +1665,14 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // SOC Fullscreen Mode
+  document.addEventListener('fullscreenchange', () => {
+    const isFs = Boolean(document.fullscreenElement);
+    document.body.classList.toggle('soc-mode-active', isFs);
+    setTimeout(() => {
+      if (worldMap) worldMap.invalidateSize();
+    }, 300);
+  });
+
   btnSocMode.addEventListener('click', () => {
     if (!document.fullscreenElement) {
       document.documentElement.requestFullscreen().catch(err => {

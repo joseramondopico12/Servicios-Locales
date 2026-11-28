@@ -103,20 +103,23 @@ app.use((req, res, next) => {
 });
 
 const ALLOWED_ORIGINS = (process.env.CORS_ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
-app.use(cors({
-  origin: (origin, callback) => {
-    if (!origin) return callback(null, true);
-    if (ALLOWED_ORIGINS.length > 0 && ALLOWED_ORIGINS.includes(origin)) {
-      return callback(null, true);
-    }
-    try {
-      const u = new URL(origin);
-      if (u.hostname === 'localhost' || u.hostname === '127.0.0.1') {
-        return callback(null, true);
-      }
-    } catch (e) {}
-    return callback(new Error('Origen CORS no permitido'));
+app.use(cors((req, callback) => {
+  const origin = req.headers.origin;
+  if (!origin) return callback(null, { origin: true });
+  if (ALLOWED_ORIGINS.length > 0 && ALLOWED_ORIGINS.includes(origin)) {
+    return callback(null, { origin: true });
   }
+  try {
+    const u = new URL(origin);
+    const reqHost = (req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    if (reqHost && u.host === reqHost) {
+      return callback(null, { origin: true }); // Peticiones same-origin (ej. IP LAN o dominio propio)
+    }
+    if (u.hostname === 'localhost' || u.hostname === '127.0.0.1') {
+      return callback(null, { origin: true });
+    }
+  } catch (e) {}
+  return callback(null, { origin: false });
 }));
 app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname, 'public'), {
@@ -248,6 +251,123 @@ app.post('/api/login', (req, res) => {
   } else {
     recordFailedLogin(clientIp);
     res.status(401).json({ success: false, error: 'Contraseña incorrecta' });
+  }
+});
+
+// GeoIP Cache Endpoint (Backend-cached in Memory + MongoDB TTL 7d, anti-SSRF)
+const geoIpMemCache = new Map();
+
+function isValidPublicIpv4(ip) {
+  if (typeof ip !== 'string') return false;
+  const parts = ip.split('.');
+  if (parts.length !== 4) return false;
+  const nums = parts.map(p => (/^\d{1,3}$/.test(p) ? Number(p) : -1));
+  if (nums.some(n => n < 0 || n > 255)) return false;
+  const [a, b] = nums;
+  if (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    a >= 224
+  ) {
+    return false;
+  }
+  return true;
+}
+
+app.get('/api/geoip/:ip', requireAdminAuth, async (req, res) => {
+  const ip = String(req.params.ip || '').trim();
+  if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) {
+    return res.status(400).json({ success: false, error: 'Dirección IPv4 inválida' });
+  }
+  if (!isValidPublicIpv4(ip)) {
+    return res.json({
+      success: true,
+      private: true,
+      ip,
+      country: 'LAN',
+      country_name: 'Red Local',
+      city: 'LAN',
+      org: 'Private Network',
+      latitude: null,
+      longitude: null
+    });
+  }
+
+  // 1. Check in-memory cache
+  if (geoIpMemCache.has(ip)) {
+    return res.json({ success: true, cached: 'memory', ...geoIpMemCache.get(ip) });
+  }
+
+  // 2. Check MongoDB cache
+  try {
+    if (geoipCollection) {
+      const cachedDoc = await geoipCollection.findOne({ ip });
+      if (cachedDoc && cachedDoc.latitude !== undefined) {
+        const result = {
+          ip,
+          country: cachedDoc.country || 'UNK',
+          country_name: cachedDoc.country_name || 'Desconocido',
+          city: cachedDoc.city || '',
+          org: cachedDoc.org || '',
+          latitude: cachedDoc.latitude,
+          longitude: cachedDoc.longitude
+        };
+        geoIpMemCache.set(ip, result);
+        return res.json({ success: true, cached: 'db', ...result });
+      }
+    }
+  } catch (e) {
+    console.error('GeoIP DB cache read error:', e.message);
+  }
+
+  // 3. Query external GeoJS API with timeout
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    const upstream = await fetch(`https://get.geojs.io/v1/ip/geo/${encodeURIComponent(ip)}.json`, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'OmniVision-SOC/1.0' }
+    });
+    clearTimeout(timeoutId);
+
+    if (!upstream.ok) {
+      return res.status(502).json({ success: false, error: 'Servicio GeoIP no disponible' });
+    }
+    const raw = await upstream.json();
+    const lat = parseFloat(raw.latitude);
+    const lon = parseFloat(raw.longitude);
+    const result = {
+      ip,
+      country: raw.country_code || 'UNK',
+      country_name: raw.country || 'Desconocido',
+      city: raw.city || '',
+      org: raw.organization_name || raw.organization || '',
+      latitude: Number.isFinite(lat) ? lat : null,
+      longitude: Number.isFinite(lon) ? lon : null
+    };
+
+    if (geoIpMemCache.size > 2000) {
+      const firstKey = geoIpMemCache.keys().next().value;
+      geoIpMemCache.delete(firstKey);
+    }
+    geoIpMemCache.set(ip, result);
+
+    if (geoipCollection) {
+      geoipCollection.updateOne(
+        { ip },
+        { $set: { ...result, updatedAt: new Date() } },
+        { upsert: true }
+      ).catch(() => {});
+    }
+
+    return res.json({ success: true, cached: 'upstream', ...result });
+  } catch (err) {
+    return res.status(504).json({ success: false, error: 'Timeout consultando GeoIP' });
   }
 });
 
