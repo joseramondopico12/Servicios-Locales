@@ -1872,21 +1872,30 @@ body {
   font-weight: 600;
 }
 
-/* Animated Attack Arc Lines on Leaflet SVG Overlay */
+/* Animated Curved Attack Arc Lines on Leaflet SVG Overlay */
 @keyframes dashFlow {
+  from {
+    stroke-dashoffset: 36;
+  }
   to {
-    stroke-dashoffset: -24;
+    stroke-dashoffset: 0;
   }
 }
 
+.attack-arc-base {
+  filter: drop-shadow(0 0 3px rgba(245, 158, 11, 0.25));
+}
+
 .attack-arc-line {
-  stroke-dasharray: 6 6;
-  animation: dashFlow 1.4s linear infinite;
+  stroke-dasharray: 8 10;
+  filter: drop-shadow(0 0 5px rgba(245, 158, 11, 0.75));
+  animation: dashFlow 1.5s linear infinite;
 }
 
 .attack-arc-crit {
-  stroke-dasharray: 7 5;
-  animation: dashFlow 0.85s linear infinite;
+  stroke-dasharray: 10 8;
+  filter: drop-shadow(0 0 7px rgba(239, 68, 68, 0.95));
+  animation: dashFlow 0.9s linear infinite;
 }
 
 /* Quick Action Buttons on Top IP Rows */

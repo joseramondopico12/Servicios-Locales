@@ -153,7 +153,34 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   const HOME_COORDS = [40.4168, -3.7038]; // Ubicación base del router (España)
-  const mapArcs = {}; // Animated attack lines by IP
+  const mapArcs = {}; // Animated attack arcs by IP
+
+  function buildCurvedArc(fromCoords, toCoords, steps = 28) {
+    const [lat1, lng1] = fromCoords;
+    const [lat2, lng2] = toCoords;
+    const midLat = (lat1 + lat2) / 2;
+    const midLng = (lng1 + lng2) / 2;
+    const dLat = lat2 - lat1;
+    const dLng = lng2 - lng1;
+    const dist = Math.sqrt(dLat * dLat + dLng * dLng);
+
+    // Perpendicular offset proportional to distance for a natural geodesic-like curve
+    const curvature = Math.min(Math.max(dist * 0.22, 2.5), 24);
+    const norm = dist || 1;
+    let ctrlLat = midLat + (Math.abs(dLng) / norm) * curvature;
+    const ctrlLng = midLng - (dLat / norm) * (curvature * 0.35);
+    ctrlLat = Math.max(-80, Math.min(82, ctrlLat));
+
+    const points = [];
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const inv = 1 - t;
+      const lat = inv * inv * lat1 + 2 * inv * t * ctrlLat + t * t * lat2;
+      const lng = inv * inv * lng1 + 2 * inv * t * ctrlLng + t * t * lng2;
+      points.push([lat, lng]);
+    }
+    return points;
+  }
 
   function updateRadarCountriesBar() {
     const bar = document.getElementById('radarTopCountries');
@@ -306,15 +333,28 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
       `);
 
-      // Animated attack line from attacker origin to Home Router
+      // Curved dual-layer animated attack arc from attacker origin to Home Router
       if (!mapArcs[ip]) {
-        const arc = L.polyline([[geo.latitude, geo.longitude], HOME_COORDS], {
+        const arcPoints = buildCurvedArc([geo.latitude, geo.longitude], HOME_COORDS, 30);
+        const baseArc = L.polyline(arcPoints, {
           color: color,
-          weight: isCrit ? 2 : 1.4,
-          opacity: isCrit ? 0.7 : 0.45,
+          weight: isCrit ? 2.2 : 1.5,
+          opacity: isCrit ? 0.28 : 0.18,
+          lineCap: 'round',
+          interactive: false,
+          className: 'attack-arc-base'
+        }).addTo(worldMap);
+
+        const pulseArc = L.polyline(arcPoints, {
+          color: color,
+          weight: isCrit ? 2.6 : 1.9,
+          opacity: isCrit ? 0.92 : 0.72,
+          lineCap: 'round',
+          interactive: false,
           className: isCrit ? 'attack-arc-crit' : 'attack-arc-line'
         }).addTo(worldMap);
-        mapArcs[ip] = arc;
+
+        mapArcs[ip] = [baseArc, pulseArc];
       }
 
       mapMarkers[ip] = marker;
