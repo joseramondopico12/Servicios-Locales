@@ -126,7 +126,11 @@ document.addEventListener('DOMContentLoaded', () => {
       logObj.atkIsExternal = !isPrivateIp(logObj.atkSrcIp);
       logObj.atkIsIds = Boolean(logObj.isIds || logObj.severity === 'critical' || /IDS ALERT|suricata/i.test(msg));
       if (logObj.atkIsExternal) {
-        plotIpOnMap(logObj.atkSrcIp, logObj.atkIsIds ? 'critical' : 'warning');
+        const isLive = Boolean(logObj._isLiveEvent);
+        plotIpOnMap(logObj.atkSrcIp, logObj.atkIsIds ? 'critical' : 'warning', {
+          drawArc: isLive,
+          eventTimeMs: logObj.timeMs
+        });
       }
       return;
     }
@@ -140,7 +144,11 @@ document.addEventListener('DOMContentLoaded', () => {
       logObj.atkIsExternal = !isPrivateIp(logObj.atkSrcIp);
       logObj.atkIsIds = Boolean(logObj.isIds || logObj.severity === 'critical' || /IDS ALERT|suricata/i.test(msg));
       if (logObj.atkIsExternal) {
-        plotIpOnMap(logObj.atkSrcIp, logObj.atkIsIds ? 'critical' : 'warning');
+        const isLive = Boolean(logObj._isLiveEvent);
+        plotIpOnMap(logObj.atkSrcIp, logObj.atkIsIds ? 'critical' : 'warning', {
+          drawArc: isLive,
+          eventTimeMs: logObj.timeMs
+        });
       }
     }
   }
@@ -153,7 +161,56 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   const HOME_COORDS = [40.4168, -3.7038]; // Ubicación base del router (España)
-  const mapArcs = {}; // Animated attack arcs by IP
+  let activeAttackArc = null; // [baseArc, pulseArc] for the latest connection only
+  let activeAttackArcTimer = null;
+  let radarArcTtlMinutes = parseInt(localStorage.getItem('omnivision_radar_arc_ttl') || '5', 10) || 5;
+
+  function clearActiveAttackArc() {
+    if (activeAttackArcTimer) {
+      clearTimeout(activeAttackArcTimer);
+      activeAttackArcTimer = null;
+    }
+    if (activeAttackArc && worldMap) {
+      activeAttackArc.forEach(layer => {
+        try { worldMap.removeLayer(layer); } catch (e) {}
+      });
+    }
+    activeAttackArc = null;
+  }
+
+  function showActiveAttackArc(fromCoords, isCrit, remainingMs) {
+    if (!worldMap || !fromCoords) return;
+    clearActiveAttackArc();
+
+    const ttlMs = typeof remainingMs === 'number' ? remainingMs : radarArcTtlMinutes * 60 * 1000;
+    if (ttlMs <= 0) return;
+
+    const arcColor = isCrit ? '#e05252' : '#d96b6b';
+    const arcPoints = buildCurvedArc(fromCoords, HOME_COORDS, 30);
+
+    const baseArc = L.polyline(arcPoints, {
+      color: arcColor,
+      weight: isCrit ? 2.0 : 1.4,
+      opacity: isCrit ? 0.22 : 0.14,
+      lineCap: 'round',
+      interactive: false,
+      className: 'attack-arc-base'
+    }).addTo(worldMap);
+
+    const pulseArc = L.polyline(arcPoints, {
+      color: arcColor,
+      weight: isCrit ? 2.2 : 1.7,
+      opacity: isCrit ? 0.72 : 0.54,
+      lineCap: 'round',
+      interactive: false,
+      className: isCrit ? 'attack-arc-crit' : 'attack-arc-line'
+    }).addTo(worldMap);
+
+    activeAttackArc = [baseArc, pulseArc];
+    activeAttackArcTimer = setTimeout(() => {
+      clearActiveAttackArc();
+    }, ttlMs);
+  }
 
   function buildCurvedArc(fromCoords, toCoords, steps = 28) {
     const [lat1, lng1] = fromCoords;
@@ -218,8 +275,9 @@ document.addEventListener('DOMContentLoaded', () => {
       const latlng = marker.getLatLng();
       worldMap.flyTo(latlng, 5, { duration: 1.0 });
       marker.openPopup();
+      showActiveAttackArc([latlng.lat, latlng.lng], false);
     } else if (!isPrivateIp(ip)) {
-      plotIpOnMap(ip, 'warning').then(() => {
+      plotIpOnMap(ip, 'warning', { drawArc: true }).then(() => {
         const m = mapMarkers[ip];
         if (m) {
           worldMap.flyTo(m.getLatLng(), 5, { duration: 1.0 });
@@ -255,6 +313,18 @@ document.addEventListener('DOMContentLoaded', () => {
       if (btnResetRadar) {
         btnResetRadar.addEventListener('click', () => {
           if (worldMap) worldMap.setView([25, 10], 2);
+        });
+      }
+
+      const radarArcTtlSelect = document.getElementById('radarArcTtl');
+      if (radarArcTtlSelect) {
+        radarArcTtlSelect.value = String(radarArcTtlMinutes);
+        radarArcTtlSelect.addEventListener('change', () => {
+          const val = parseInt(radarArcTtlSelect.value, 10);
+          if (Number.isFinite(val) && val > 0) {
+            radarArcTtlMinutes = val;
+            localStorage.setItem('omnivision_radar_arc_ttl', String(val));
+          }
         });
       }
 
@@ -294,13 +364,19 @@ document.addEventListener('DOMContentLoaded', () => {
     return geoIpInFlight[ip];
   }
 
-  async function plotIpOnMap(ip, severity) {
+  async function plotIpOnMap(ip, severity, options = {}) {
     if (!worldMap || !ip || isPrivateIp(ip)) return;
+    const isCrit = severity === 'critical';
+    const shouldDrawArc = Boolean(options.drawArc);
     
-    // Avoid re-plotting immediately if we already plotted it
+    // If marker already exists, grow it slightly and optionally update the single active arc
     if (mapMarkers[ip]) {
       const marker = mapMarkers[ip];
       marker.setRadius(Math.min(marker.getRadius() + 1, 15)); // Grow slightly to show repeated attacks
+      if (shouldDrawArc) {
+        const ll = marker.getLatLng();
+        showActiveAttackArc([ll.lat, ll.lng], isCrit, options.remainingMs);
+      }
       return;
     }
 
@@ -308,8 +384,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const geo = await fetchBackendGeoIp(ip);
       if (!geo || geo.private || geo.latitude === null || geo.longitude === null) return;
 
-      const isCrit = severity === 'critical';
-      const color = isCrit ? '#ef4444' : '#f59e0b';
+      const color = isCrit ? '#e05252' : '#d96b6b';
       
       const marker = L.circleMarker([geo.latitude, geo.longitude], {
         radius: isCrit ? 7 : 6,
@@ -317,7 +392,7 @@ document.addEventListener('DOMContentLoaded', () => {
         color: '#fff',
         weight: 1,
         opacity: 1,
-        fillOpacity: 0.85
+        fillOpacity: 0.8
       }).addTo(worldMap);
 
       const safeIp = escapeHtmlSafe(ip);
@@ -333,28 +408,9 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
       `);
 
-      // Curved dual-layer animated attack arc from attacker origin to Home Router
-      if (!mapArcs[ip]) {
-        const arcPoints = buildCurvedArc([geo.latitude, geo.longitude], HOME_COORDS, 30);
-        const baseArc = L.polyline(arcPoints, {
-          color: color,
-          weight: isCrit ? 2.2 : 1.5,
-          opacity: isCrit ? 0.28 : 0.18,
-          lineCap: 'round',
-          interactive: false,
-          className: 'attack-arc-base'
-        }).addTo(worldMap);
-
-        const pulseArc = L.polyline(arcPoints, {
-          color: color,
-          weight: isCrit ? 2.6 : 1.9,
-          opacity: isCrit ? 0.92 : 0.72,
-          lineCap: 'round',
-          interactive: false,
-          className: isCrit ? 'attack-arc-crit' : 'attack-arc-line'
-        }).addTo(worldMap);
-
-        mapArcs[ip] = [baseArc, pulseArc];
+      // Show curved animated arc ONLY for the latest connection attempt (auto-expires after TTL)
+      if (shouldDrawArc) {
+        showActiveAttackArc([geo.latitude, geo.longitude], isCrit, options.remainingMs);
       }
 
       mapMarkers[ip] = marker;
@@ -451,6 +507,17 @@ document.addEventListener('DOMContentLoaded', () => {
             extractNetworkEndpoints(logObj);
           });
 
+          // Show the single active arc for the most recent external attempt if still within TTL
+          const ttlMs = radarArcTtlMinutes * 60 * 1000;
+          const latestExt = logsStore.find(l => l.atkSrcIp && l.atkIsExternal && (Date.now() - l.timeMs) < ttlMs);
+          if (latestExt) {
+            const remainingMs = ttlMs - (Date.now() - latestExt.timeMs);
+            plotIpOnMap(latestExt.atkSrcIp, latestExt.atkIsIds ? 'critical' : 'warning', {
+              drawArc: true,
+              remainingMs
+            });
+          }
+
           if (logsStore.length > 0) {
             // Set last received time to the timestamp of the most recent log
             lastLogReceivedTime = new Date(logsStore[0].timestamp).getTime();
@@ -484,6 +551,7 @@ document.addEventListener('DOMContentLoaded', () => {
         
         // Cache firewall / IDS IPs immediately to save CPU later
         logObj.timeMs = new Date(logObj.timestamp).getTime();
+        logObj._isLiveEvent = true;
         extractNetworkEndpoints(logObj);
         // Handle system commands from the server
         if (logObj.type === 'sys_clear_panel') {
