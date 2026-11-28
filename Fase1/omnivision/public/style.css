@@ -1544,3 +1544,291 @@ body {
   border-color: rgba(244, 63, 94, 0.45);
   color: #fda4af;
 }
+
+/* =========================================================
+   OmniVision v1.0 — SOC Command Center Layout
+   ========================================================= */
+.version-pill {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  margin-left: 8px;
+  padding: 2px 8px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  border-radius: 999px;
+  background: rgba(0, 242, 254, 0.14);
+  color: var(--primary-cyan);
+  border: 1px solid rgba(0, 242, 254, 0.35);
+}
+
+/* Hero Grid: Expanded Radar (left) + Full-Height Top IPs (right) */
+.threat-hero-grid {
+  display: grid;
+  grid-template-columns: 1.85fr 1fr;
+  gap: 16px;
+  align-items: stretch;
+}
+
+.radar-hero-card {
+  padding: 14px 16px 16px;
+  border-color: rgba(0, 242, 254, 0.22);
+  box-shadow: 0 10px 30px -12px rgba(0, 242, 254, 0.12);
+}
+
+.radar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.radar-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.radar-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.72rem;
+  color: var(--text-dim);
+}
+
+.legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.legend-dot.crit {
+  background: #ef4444;
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.8);
+}
+
+.legend-dot.warn {
+  background: #f59e0b;
+  box-shadow: 0 0 6px rgba(245, 158, 11, 0.7);
+}
+
+.radar-counter-pill {
+  font-size: 0.72rem;
+  font-weight: 600;
+  font-family: 'JetBrains Mono', monospace;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+}
+
+.btn-radar-reset {
+  background: rgba(15, 23, 42, 0.75);
+  color: #cbd5e1;
+  border: 1px solid var(--border-card);
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.btn-radar-reset:hover {
+  border-color: var(--primary-cyan);
+  color: var(--primary-cyan);
+}
+
+.radar-body {
+  padding: 0;
+  overflow: hidden;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  min-height: 440px;
+  max-height: none;
+  height: 440px;
+}
+
+.world-map-canvas {
+  width: 100%;
+  height: 100%;
+  min-height: 440px;
+}
+
+/* Top IPs Card (Full height aligned with Radar) */
+.top-ips-card {
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+}
+
+.top-ips-header {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.top-ips-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.top-ips-window-badge {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: #94a3b8;
+  background: rgba(148, 163, 184, 0.12);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.ip-filter-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  background: rgba(0, 0, 0, 0.28);
+  padding: 4px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.ip-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.ip-tab:hover {
+  color: #e2e8f0;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.ip-tab.active {
+  background: rgba(0, 242, 254, 0.14);
+  color: #e0f2fe;
+  border-color: rgba(0, 242, 254, 0.4);
+}
+
+.ip-tab[data-ip-scope="external"].active {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fecaca;
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.ip-tab-count {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.68rem;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.top-ips-body {
+  display: block;
+  overflow-y: auto;
+  min-height: 410px;
+  max-height: 410px;
+  padding-right: 4px;
+}
+
+.attacker-row {
+  cursor: pointer;
+  transition: background 0.18s ease, transform 0.15s ease;
+}
+
+.attacker-row:hover {
+  background: rgba(255, 255, 255, 0.06);
+  transform: translateX(2px);
+}
+
+.attacker-row.is-external {
+  border-left: 3px solid #ef4444;
+}
+
+.attacker-row.is-internal {
+  border-left: 3px solid #38bdf8;
+}
+
+.ip-scope-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+
+.ip-scope-badge.ext {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+}
+
+.ip-scope-badge.lan {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.ip-scope-badge.ids {
+  background: rgba(244, 63, 94, 0.28);
+  color: #fda4af;
+  border: 1px solid rgba(244, 63, 94, 0.55);
+}
+
+/* Secondary Analytics Row */
+.analytics-row {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 16px;
+}
+
+/* Responsive Breakpoints for v1.0 Layout */
+@media (max-width: 1200px) {
+  .threat-hero-grid {
+    grid-template-columns: 1.4fr 1fr;
+  }
+}
+
+@media (max-width: 960px) {
+  .threat-hero-grid,
+  .analytics-row {
+    grid-template-columns: 1fr;
+  }
+
+  .radar-body,
+  .world-map-canvas {
+    min-height: 360px;
+    height: 360px;
+  }
+
+  .top-ips-body {
+    min-height: 280px;
+    max-height: 340px;
+  }
+}

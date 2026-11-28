@@ -83,9 +83,78 @@ document.addEventListener('DOMContentLoaded', () => {
     doLogin(pwd);
   });
 
+  function isPrivateIp(ip) {
+    if (!ip || typeof ip !== 'string') return true;
+    return (
+      ip.startsWith('192.168.') ||
+      ip.startsWith('10.') ||
+      ip.startsWith('127.') ||
+      ip.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(ip) ||
+      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip)
+    );
+  }
+
+  function escapeHtmlSafe(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function isBlockOrSecurityLog(logObj) {
+    if (!logObj) return false;
+    if (logObj.severity === 'firewall' || logObj.severity === 'critical' || logObj.isIds) return true;
+    const topic = String(logObj.topic || '');
+    const msg = String(logObj.message || '');
+    if (/firewall|ids|suricata/i.test(topic)) return true;
+    return /\b(drop|dropped|block|blocked|denied|reject|rejected|blacklist|ids alert|iiot-block|mgmt-denied)\b/i.test(msg);
+  }
+
+  function extractNetworkEndpoints(logObj) {
+    if (!logObj || !logObj.message || !isBlockOrSecurityLog(logObj)) return;
+    const msg = String(logObj.message);
+    // Matches both MikroTik (src:p->dst:p) and Suricata (src:p -> dst:p)
+    const flowRegex = /\b(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?\s*->\s*(\d{1,3}(?:\.\d{1,3}){3})(?::(\d+))?\b/;
+    const flowMatch = msg.match(flowRegex);
+    if (flowMatch) {
+      logObj.atkSrcIp = flowMatch[1];
+      logObj.atkDestIp = flowMatch[2];
+      logObj.atkDestPort = flowMatch[3] ? `:${flowMatch[3]}` : '';
+      logObj.atkIsExternal = !isPrivateIp(logObj.atkSrcIp);
+      logObj.atkIsIds = Boolean(logObj.isIds || logObj.severity === 'critical' || /IDS ALERT|suricata/i.test(msg));
+      if (logObj.atkIsExternal) {
+        plotIpOnMap(logObj.atkSrcIp, logObj.atkIsIds ? 'critical' : 'warning');
+      }
+      return;
+    }
+
+    // Fallback for single-IP security / blacklist / IDS logs
+    const singleIpMatch = msg.match(/\b((?:\d{1,3}\.){3}\d{1,3})\b/);
+    if (singleIpMatch) {
+      logObj.atkSrcIp = singleIpMatch[1];
+      logObj.atkDestIp = logObj.host || 'Router';
+      logObj.atkDestPort = '';
+      logObj.atkIsExternal = !isPrivateIp(logObj.atkSrcIp);
+      logObj.atkIsIds = Boolean(logObj.isIds || logObj.severity === 'critical' || /IDS ALERT|suricata/i.test(msg));
+      if (logObj.atkIsExternal) {
+        plotIpOnMap(logObj.atkSrcIp, logObj.atkIsIds ? 'critical' : 'warning');
+      }
+    }
+  }
+
+  function updateRadarThreatCounter() {
+    const el = document.getElementById('radarThreatCount');
+    if (!el) return;
+    const count = Object.keys(mapMarkers).length;
+    el.textContent = `${count} ${count === 1 ? 'IP externa' : 'IPs externas'}`;
+  }
+
   function initMap() {
-    if (document.getElementById('worldMap')) {
-      worldMap = L.map('worldMap', { zoomControl: false }).setView([20, 0], 2);
+    if (document.getElementById('worldMap') && !worldMap) {
+      worldMap = L.map('worldMap', { zoomControl: true }).setView([25, 10], 2);
       
       // Use OpenStreetMap with a CSS invert filter to get a free Dark map without API keys
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -93,6 +162,21 @@ document.addEventListener('DOMContentLoaded', () => {
         className: 'dark-map-tiles',
         maxZoom: 19
       }).addTo(worldMap);
+
+      const btnResetRadar = document.getElementById('btnResetRadar');
+      if (btnResetRadar) {
+        btnResetRadar.addEventListener('click', () => {
+          if (worldMap) worldMap.setView([25, 10], 2);
+        });
+      }
+
+      setTimeout(() => {
+        if (worldMap) worldMap.invalidateSize();
+      }, 250);
+
+      window.addEventListener('resize', () => {
+        if (worldMap) worldMap.invalidateSize();
+      });
     }
   }
 
@@ -139,6 +223,7 @@ document.addEventListener('DOMContentLoaded', () => {
       `);
 
       mapMarkers[ip] = marker;
+      updateRadarThreatCounter();
       
     } catch (err) {
       console.error('GeoIP Error:', err);
@@ -225,25 +310,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (data.success && data.logs) {
           logsStore = data.logs.reverse(); // Newest first
           
-          const ipRegex = /\b(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?->(\d{1,3}(?:\.\d{1,3}){3})(?::(\d+))?\b/;
-          const critRegex = /\b(?:\d{1,3}\.){3}\d{1,3}\b/;
-          
           logsStore.forEach(logObj => {
             logObj.timeMs = new Date(logObj.timestamp).getTime();
-            if (logObj.severity === 'firewall') {
-              const match = logObj.message.match(ipRegex);
-              if (match) {
-                logObj.atkSrcIp = match[1];
-                logObj.atkDestIp = match[2];
-                logObj.atkDestPort = match[3] ? `:${match[3]}` : '';
-                plotIpOnMap(logObj.atkSrcIp, 'warning');
-              }
-            } else if (logObj.severity === 'critical') {
-              const match = logObj.message.match(critRegex);
-              if (match) {
-                plotIpOnMap(match[0], 'critical');
-              }
-            }
+            extractNetworkEndpoints(logObj);
           });
 
           if (logsStore.length > 0) {
@@ -277,24 +346,9 @@ document.addEventListener('DOMContentLoaded', () => {
       try {
         const logObj = JSON.parse(event.data);
         
-        // Cache firewall IPs immediately to save CPU later
+        // Cache firewall / IDS IPs immediately to save CPU later
         logObj.timeMs = new Date(logObj.timestamp).getTime();
-        if (logObj.severity === 'firewall') {
-          const ipRegex = /\b(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?->(\d{1,3}(?:\.\d{1,3}){3})(?::(\d+))?\b/;
-          const match = logObj.message.match(ipRegex);
-          if (match) {
-            logObj.atkSrcIp = match[1];
-            logObj.atkDestIp = match[2];
-            logObj.atkDestPort = match[3] ? `:${match[3]}` : '';
-            plotIpOnMap(logObj.atkSrcIp, 'warning');
-          }
-        } else if (logObj.severity === 'critical') {
-          const ipRegex = /\b(?:\d{1,3}\.){3}\d{1,3}\b/;
-          const match = logObj.message.match(ipRegex);
-          if (match) {
-            plotIpOnMap(match[0], 'critical');
-          }
-        }
+        extractNetworkEndpoints(logObj);
         // Handle system commands from the server
         if (logObj.type === 'sys_clear_panel') {
           logsStore = [];
@@ -570,28 +624,76 @@ document.addEventListener('DOMContentLoaded', () => {
     return String.fromCodePoint(...codePoints);
   }
 
+  let currentIpScope = 'all'; // 'all' | 'external' | 'internal'
+
+  const ipScopeTabs = document.getElementById('ipScopeTabs');
+  if (ipScopeTabs) {
+    ipScopeTabs.addEventListener('click', (e) => {
+      const tab = e.target.closest('.ip-tab');
+      if (!tab) return;
+      currentIpScope = tab.getAttribute('data-ip-scope') || 'all';
+      ipScopeTabs.querySelectorAll('.ip-tab').forEach(btn => {
+        btn.classList.toggle('active', btn === tab);
+      });
+      updateTopAttackers();
+    });
+  }
+
   function updateTopAttackers() {
     const attackers = {};
-    const tenMinAgo = Date.now() - 10 * 60 * 1000;
+    const oneHourAgo = Date.now() - 60 * 60 * 1000;
+    const windowBadge = document.getElementById('topIpsWindowBadge');
 
-    // Only process firewall logs with cached attacker info from the last 10 mins
-    const recentFirewall = logsStore.filter(l => l.severity === 'firewall' && l.atkSrcIp && l.timeMs > tenMinAgo);
+    // Include firewall, blocked, and Suricata IDS logs with extracted source IP
+    let candidateLogs = logsStore.filter(l => l.atkSrcIp && l.timeMs > oneHourAgo);
+    let usingFallbackAll = false;
+    if (candidateLogs.length === 0) {
+      candidateLogs = logsStore.filter(l => l.atkSrcIp);
+      usingFallbackAll = candidateLogs.length > 0;
+    }
 
-    recentFirewall.forEach(log => {
+    if (windowBadge) {
+      windowBadge.textContent = usingFallbackAll ? 'Historial cargado' : 'Última 1h';
+    }
+
+    candidateLogs.forEach(log => {
       const srcIp = log.atkSrcIp;
-      const target = `${log.atkDestIp}${log.atkDestPort}`;
+      const target = `${log.atkDestIp || ''}${log.atkDestPort || ''}` || 'Router';
+      const isExternal = typeof log.atkIsExternal === 'boolean' ? log.atkIsExternal : !isPrivateIp(srcIp);
+      const isIds = Boolean(log.atkIsIds || log.isIds || log.severity === 'critical');
       const key = `${srcIp}|${target}`;
-      
+
       if (!attackers[key]) {
-        attackers[key] = { srcIp, target, count: 0 };
+        attackers[key] = { srcIp, target, count: 0, isExternal, isIds };
       }
       attackers[key].count++;
+      if (isIds) attackers[key].isIds = true;
     });
 
-    const sortedAttackers = Object.values(attackers).sort((a, b) => b.count - a.count).slice(0, 50); // Top 50
+    const allSorted = Object.values(attackers).sort((a, b) => b.count - a.count);
+    const extSorted = allSorted.filter(a => a.isExternal);
+    const intSorted = allSorted.filter(a => !a.isExternal);
+
+    const elCountAll = document.getElementById('ipCountAll');
+    const elCountExt = document.getElementById('ipCountExt');
+    const elCountInt = document.getElementById('ipCountInt');
+    if (elCountAll) elCountAll.textContent = allSorted.length;
+    if (elCountExt) elCountExt.textContent = extSorted.length;
+    if (elCountInt) elCountInt.textContent = intSorted.length;
+
+    let visibleList = allSorted;
+    if (currentIpScope === 'external') visibleList = extSorted;
+    else if (currentIpScope === 'internal') visibleList = intSorted;
+
+    const sortedAttackers = visibleList.slice(0, 50); // Top 50
 
     if (sortedAttackers.length === 0) {
-      topAttackersBody.innerHTML = '<div style="text-align: center; color: var(--text-muted); font-size: 0.8rem; padding-top: 20px;">No se han detectado bloqueos con IP Origen.</div>';
+      const emptyMsg = currentIpScope === 'external'
+        ? 'No se han detectado IPs externas bloqueadas.'
+        : currentIpScope === 'internal'
+          ? 'No se han detectado IPs internas bloqueadas.'
+          : 'No se han detectado bloqueos con IP Origen.';
+      topAttackersBody.innerHTML = `<div style="text-align: center; color: var(--text-muted); font-size: 0.8rem; padding-top: 24px;">${emptyMsg}</div>`;
       return;
     }
 
@@ -605,16 +707,27 @@ document.addEventListener('DOMContentLoaded', () => {
         });
       }
 
+      const safeIp = escapeHtmlSafe(att.srcIp);
+      const safeTarget = escapeHtmlSafe(att.target);
+      const safeGeoCode = escapeHtmlSafe(geo.code || 'Buscando...');
+      const scopeClass = att.isExternal ? 'is-external' : 'is-internal';
+      const scopeBadge = att.isExternal
+        ? '<span class="ip-scope-badge ext">EXT</span>'
+        : '<span class="ip-scope-badge lan">LAN</span>';
+      const idsBadge = att.isIds
+        ? '<span class="ip-scope-badge ids">IDS</span>'
+        : '';
+
       return `
-      <div class="attacker-row">
+      <div class="attacker-row ${scopeClass}" data-filter-ip="${safeIp}" title="Clic para filtrar logs por ${safeIp}">
         <div>
           <div class="attacker-ip">
-            <span title="${geo.code || 'Buscando...'}">${geo.emoji}</span> ${att.srcIp}
-            <button class="btn-copy-ip" data-ip="${att.srcIp}" title="Copiar IP" style="background:transparent; border:none; cursor:pointer; margin-left:4px; opacity:0.6; padding:0; color:var(--text-main);">
+            <span title="${safeGeoCode}">${geo.emoji}</span> ${safeIp}${scopeBadge}${idsBadge}
+            <button class="btn-copy-ip" data-ip="${safeIp}" title="Copiar IP" style="background:transparent; border:none; cursor:pointer; margin-left:4px; opacity:0.65; padding:0; color:var(--text-main);">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
             </button>
           </div>
-          <div class="attacker-dest">hacia ${att.target}</div>
+          <div class="attacker-dest">hacia ${safeTarget}</div>
         </div>
         <div class="attacker-count">${att.count} int.</div>
       </div>
@@ -623,11 +736,12 @@ document.addEventListener('DOMContentLoaded', () => {
     topAttackersBody.innerHTML = html;
   }
 
-  // Handle Copy IP clicks via event delegation
+  // Handle Copy IP and Click-to-Filter clicks via event delegation
   const topAttackersBodyElement = document.getElementById('topAttackersBody');
   topAttackersBodyElement.addEventListener('click', (e) => {
     const btn = e.target.closest('.btn-copy-ip');
     if (btn) {
+      e.stopPropagation();
       const ip = btn.getAttribute('data-ip');
       navigator.clipboard.writeText(ip).then(() => {
         const originalHtml = btn.innerHTML;
@@ -636,6 +750,14 @@ document.addEventListener('DOMContentLoaded', () => {
           btn.innerHTML = originalHtml;
         }, 1500);
       }).catch(err => console.error('Error copying IP: ', err));
+      return;
+    }
+
+    const row = e.target.closest('.attacker-row[data-filter-ip]');
+    if (row && searchInput) {
+      const ip = row.getAttribute('data-filter-ip');
+      searchInput.value = ip;
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
     }
   });
 

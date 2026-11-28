@@ -45,7 +45,7 @@
           </svg>
         </div>
         <div class="brand-text">
-          <h1>MikroVision <span>Syslog Hub</span></h1>
+          <h1>MikroVision <span>Syslog Hub</span> <span class="version-pill">v1.0</span></h1>
           <p class="subtitle">Center for MikroTik RouterOS Live Logs & Security Events</p>
         </div>
       </div>
@@ -223,44 +223,65 @@
       </div>
     </section>
 
-    <!-- Charts Dashboard -->
-    <section class="charts-grid">
-      <!-- Row 1: Line Chart & Map -->
+    <!-- Hero Threat Intelligence: Expanded Radar + Top IPs (External & Internal) -->
+    <section class="threat-hero-grid">
+      <div class="chart-card radar-hero-card">
+        <div class="chart-header radar-header">
+          <h4>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            Radar Mundial de Amenazas (Live)
+          </h4>
+          <div class="radar-controls">
+            <span class="radar-legend-item"><span class="legend-dot crit"></span>IDS Crítico</span>
+            <span class="radar-legend-item"><span class="legend-dot warn"></span>Firewall Drop</span>
+            <span class="radar-counter-pill" id="radarThreatCount">0 IPs externas</span>
+            <button type="button" class="btn-radar-reset" id="btnResetRadar" title="Restablecer vista del mapa">⌖ Centrar</button>
+          </div>
+        </div>
+        <div class="chart-body radar-body">
+          <div id="worldMap" class="world-map-canvas"></div>
+        </div>
+      </div>
+
+      <div class="chart-card top-ips-card">
+        <div class="chart-header top-ips-header">
+          <div class="top-ips-title-row">
+            <h4>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              Top IPs Bloqueadas (Firewall &amp; IDS)
+            </h4>
+            <span class="top-ips-window-badge" id="topIpsWindowBadge">Última 1h</span>
+          </div>
+          <div class="ip-filter-tabs" id="ipScopeTabs" role="tablist">
+            <button type="button" class="ip-tab active" data-ip-scope="all">Todas <span class="ip-tab-count" id="ipCountAll">0</span></button>
+            <button type="button" class="ip-tab" data-ip-scope="external">🌍 Externas <span class="ip-tab-count" id="ipCountExt">0</span></button>
+            <button type="button" class="ip-tab" data-ip-scope="internal">🏠 Internas <span class="ip-tab-count" id="ipCountInt">0</span></button>
+          </div>
+        </div>
+        <div class="chart-body top-ips-body" id="topAttackersBody">
+          <!-- Table will be injected here -->
+          <div style="text-align: center; color: var(--text-muted); font-size: 0.8rem; padding-top: 20px;">Esperando datos del Firewall / IDS...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Secondary Analytics Row -->
+    <section class="analytics-row">
       <div class="chart-card">
         <div class="chart-header">
-          <h4><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg> Actividad por Minuto (Última hora)</h4>
+          <h4><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg> Actividad por Hora (Últimas 24h)</h4>
         </div>
         <div class="chart-body">
           <canvas id="activityChart"></canvas>
         </div>
       </div>
-      
-      <div class="chart-card">
-        <div class="chart-header">
-          <h4><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg> Radar Mundial (Live)</h4>
-        </div>
-        <div class="chart-body" style="padding: 0; overflow: hidden; border-radius: 0 0 16px 16px;">
-          <div id="worldMap" style="width: 100%; height: 100%; min-height: 250px;"></div>
-        </div>
-      </div>
 
-      <!-- Row 2: Top Ports & Top IPs -->
       <div class="chart-card">
         <div class="chart-header">
           <h4><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/></svg> Objetivos (Top Puertos)</h4>
         </div>
         <div class="chart-body">
           <canvas id="portsChart"></canvas>
-        </div>
-      </div>
-
-      <div class="chart-card">
-        <div class="chart-header">
-          <h4><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg> Top IPs de Origen (Firewall)</h4>
-        </div>
-        <div class="chart-body" id="topAttackersBody" style="display:block; overflow-y:auto;">
-          <!-- Table will be injected here -->
-          <div style="text-align: center; color: var(--text-muted); font-size: 0.8rem; padding-top: 20px;">Esperando datos del Firewall...</div>
         </div>
       </div>
     </section>
