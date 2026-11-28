@@ -192,26 +192,33 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    const arcColor = isCrit ? '#e05252' : '#d96b6b';
-    const arcPoints = buildCurvedArc(fromCoords, HOME_COORDS, 30);
+    const arcColor = isCrit ? '#f43f5e' : '#e05a6d';
+    const arcPoints = buildCurvedArc(fromCoords, HOME_COORDS, 36);
 
+    // 1. Ultra-thin gossamer fiber-optic guide curve (no dashes)
     const baseArc = L.polyline(arcPoints, {
       color: arcColor,
-      weight: isCrit ? 2.0 : 1.4,
-      opacity: isCrit ? 0.22 : 0.14,
+      weight: isCrit ? 1.2 : 0.9,
+      opacity: isCrit ? 0.24 : 0.16,
       lineCap: 'round',
       interactive: false,
       className: 'attack-arc-base'
     }).addTo(worldMap);
 
+    // 2. Sleek traveling comet / data-packet beam along the curve
     const pulseArc = L.polyline(arcPoints, {
       color: arcColor,
-      weight: isCrit ? 2.2 : 1.7,
-      opacity: isCrit ? 0.72 : 0.54,
+      weight: isCrit ? 2.4 : 1.8,
+      opacity: isCrit ? 0.85 : 0.65,
       lineCap: 'round',
       interactive: false,
-      className: 'attack-arc-crit' ? (isCrit ? 'attack-arc-crit' : 'attack-arc-line') : 'attack-arc-line'
+      className: isCrit ? 'attack-arc-crit' : 'attack-arc-line'
     }).addTo(worldMap);
+
+    // Normalize SVG path length to 100 so the comet animation is smooth regardless of arc distance
+    if (pulseArc._path) {
+      pulseArc._path.setAttribute('pathLength', '100');
+    }
 
     activeAttackArcs[ip] = {
       layers: [baseArc, pulseArc],
