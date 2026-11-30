@@ -111,7 +111,7 @@
     <div class="remote-config-content">
       <div class="remote-input-group">
         <label><i class="fa-solid fa-link"></i> Dirección IP / URL de la VM Remota:</label>
-        <input type="text" id="remoteHostInput" placeholder="http://192.168.1.150:8082" spellcheck="false">
+        <input type="text" id="remoteHostInput" placeholder="http://192.168.1.100:8082" spellcheck="false">
         <button id="btnSaveRemoteHost" class="btn btn-primary">
           <i class="fa-solid fa-plug"></i> Conectar
         </button>
@@ -355,7 +355,7 @@
           <button id="btnCopyLogs" class="btn btn-secondary btn-sm">
             <i class="fa-regular fa-copy"></i> Copiar
           </button>
-          <button id="btnCloseLogs" class="close-btn">&times;</button>
+          <button id="btnCloseLogs" class="close-btn" aria-label="Cerrar">&times;</button>
         </div>
       </div>
       <div class="modal-body terminal-body">
@@ -376,7 +376,7 @@
           <button id="btnClearTerminal" class="btn btn-secondary btn-sm">
             <i class="fa-solid fa-eraser"></i> Limpiar
           </button>
-          <button id="btnCloseTerminal" class="close-btn">&times;</button>
+          <button id="btnCloseTerminal" class="close-btn" aria-label="Cerrar">&times;</button>
         </div>
       </div>
       <div class="modal-body terminal-modal-body">
@@ -414,7 +414,7 @@
           <i class="fa-solid fa-box-archive text-amber"></i>
           <span>Copias de Seguridad (MongoDB & OmniVision)</span>
         </div>
-        <button id="btnCloseBackups" class="close-btn">&times;</button>
+        <button id="btnCloseBackups" class="close-btn" aria-label="Cerrar">&times;</button>
       </div>
       <div class="modal-body">
         <div class="backup-top-bar">
@@ -460,7 +460,7 @@
           <i class="fa-solid fa-cube text-purple"></i>
           <span id="appModalTitle">Añadir Acceso a la Suite</span>
         </div>
-        <button id="btnCloseAppModal" class="close-btn">&times;</button>
+        <button id="btnCloseAppModal" class="close-btn" aria-label="Cerrar">&times;</button>
       </div>
       <div class="modal-body">
         <form id="appForm" class="modal-form">
@@ -566,7 +566,7 @@
           <i class="fa-solid fa-sliders text-cyan"></i>
           <span>Ajustes del Dashboard</span>
         </div>
-        <button id="btnCloseSettingsModal" class="close-btn">&times;</button>
+        <button id="btnCloseSettingsModal" class="close-btn" aria-label="Cerrar">&times;</button>
       </div>
       <div class="modal-body">
         <form id="settingsForm" class="modal-form">
@@ -574,7 +574,7 @@
           <!-- SECCIÓN 1: VM REMOTA / EQUIPO SECUNDARIO -->
           <div class="form-group">
             <label><i class="fa-solid fa-server text-cyan"></i> IP / URL de la VM Remota (o Servidor Secundario):</label>
-            <input type="text" id="settingsRemoteUrl" placeholder="http://192.168.1.150:8082" spellcheck="false">
+            <input type="text" id="settingsRemoteUrl" placeholder="http://192.168.1.100:8082" spellcheck="false">
             <span class="form-hint">Endpoint HTTP/HTTPS consultado para recopilar métricas del sistema, Docker y latencia del segundo equipo.</span>
           </div>
 
@@ -658,7 +658,7 @@
           <i class="fa-solid fa-key text-amber"></i>
           <span>Cambiar Contraseña de Cuenta</span>
         </div>
-        <button id="btnCloseChangePassModal" class="close-btn">&times;</button>
+        <button id="btnCloseChangePassModal" class="close-btn" aria-label="Cerrar">&times;</button>
       </div>
       <div class="modal-body">
         <div id="changePassAlert" class="backup-alert" style="display: none; margin-bottom: 12px;"></div>
@@ -668,12 +668,12 @@
             <input type="password" id="currentPassInput" placeholder="••••••••" required>
           </div>
           <div class="form-group">
-            <label>Nueva Contraseña (mínimo 4 caracteres)</label>
-            <input type="password" id="newPassInput" placeholder="••••••••" required>
+            <label>Nueva Contraseña (mínimo 12 caracteres)</label>
+            <input type="password" id="newPassInput" minlength="12" placeholder="••••••••••••" required>
           </div>
           <div class="form-group">
             <label>Confirmar Nueva Contraseña</label>
-            <input type="password" id="confirmNewPassInput" placeholder="••••••••" required>
+            <input type="password" id="confirmNewPassInput" minlength="12" placeholder="••••••••••••" required>
           </div>
           <div class="form-actions" style="justify-content: flex-end; margin-top: 15px;">
             <button type="button" id="btnCancelChangePass" class="btn btn-secondary">Cancelar</button>
@@ -694,7 +694,7 @@
           <i class="fa-solid fa-users-gear text-purple"></i>
           <span>Gestión de Cuentas & Roles (RBAC)</span>
         </div>
-        <button id="btnCloseUsersMgmtModal" class="close-btn">&times;</button>
+        <button id="btnCloseUsersMgmtModal" class="close-btn" aria-label="Cerrar">&times;</button>
       </div>
       <div class="modal-body">
         <div id="usersMgmtAlert" class="backup-alert" style="display: none; margin-bottom: 12px;"></div>
@@ -710,8 +710,8 @@
               <input type="text" id="newUsernameInput" placeholder="ej: operador" style="padding: 8px 10px; font-size: 0.8rem;" required>
             </div>
             <div class="form-group" style="margin-bottom: 0;">
-              <label style="font-size: 0.72rem;">Contraseña</label>
-              <input type="password" id="newUserPassInput" placeholder="••••••••" style="padding: 8px 10px; font-size: 0.8rem;" required>
+              <label style="font-size: 0.72rem;">Contraseña (mín. 12)</label>
+              <input type="password" id="newUserPassInput" minlength="12" placeholder="••••••••••••" style="padding: 8px 10px; font-size: 0.8rem;" required>
             </div>
             <div class="form-group" style="margin-bottom: 0;">
               <label style="font-size: 0.72rem;">Rol Asignado</label>

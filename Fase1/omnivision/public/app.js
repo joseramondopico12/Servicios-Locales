@@ -64,18 +64,83 @@ document.addEventListener('DOMContentLoaded', () => {
   const statDhcp = document.getElementById('statDhcp');
   const statWarnings = document.getElementById('statWarnings');
 
-  // Login Elements
+  // Login Elements (Sesión por Cookie HttpOnly, sin tokens en localStorage)
   const loginModal = document.getElementById('loginModal');
   const mainApp = document.getElementById('mainApp');
   const loginForm = document.getElementById('loginForm');
   const loginPassword = document.getElementById('loginPassword');
   const loginError = document.getElementById('loginError');
-  let authToken = localStorage.getItem('omnivision_token') || '';
+  let isAuthenticated = false;
 
-  if (authToken) {
-    // Validar token almacenado mediante /api/auth/me sin consumir intentos de login
-    verifyStoredSession();
+  function showToast(message, type = 'info') {
+    let container = document.getElementById('omniToastContainer');
+    if (!container) {
+      container = document.createElement('div');
+      container.id = 'omniToastContainer';
+      container.style.cssText = 'position:fixed;bottom:20px;right:20px;z-index:9999;display:flex;flex-direction:column;gap:8px;max-width:360px;';
+      document.body.appendChild(container);
+    }
+    const toast = document.createElement('div');
+    const bgMap = { error: 'rgba(239,68,68,0.95)', success: 'rgba(16,185,129,0.95)', info: 'rgba(30,41,59,0.95)' };
+    toast.style.cssText = `background:${bgMap[type] || bgMap.info};color:#fff;padding:10px 14px;border-radius:8px;font-size:0.82rem;box-shadow:0 8px 24px rgba(0,0,0,0.45);border:1px solid rgba(255,255,255,0.12);`;
+    toast.textContent = String(message || '');
+    container.appendChild(toast);
+    setTimeout(() => toast.remove(), 4200);
   }
+
+  // Enlace dinámico al Dashboard Principal sin forzar puerto :80
+  let configuredDashboardUrl = '';
+  fetch('/api/ui-config', { credentials: 'same-origin' })
+    .then(r => r.ok ? r.json() : null)
+    .then(cfg => {
+      if (cfg && cfg.dashboardUrl) configuredDashboardUrl = cfg.dashboardUrl;
+    })
+    .catch(() => {});
+
+  function navigateToDashboard(e) {
+    if (e) e.preventDefault();
+    const target = configuredDashboardUrl || `${window.location.protocol}//${window.location.hostname}/`;
+    window.location.href = target;
+  }
+  const btnBackDashboard = document.getElementById('btnBackDashboard');
+  const btnBackDashboardMenu = document.getElementById('btnBackDashboardMenu');
+  if (btnBackDashboard) btnBackDashboard.addEventListener('click', navigateToDashboard);
+  if (btnBackDashboardMenu) btnBackDashboardMenu.addEventListener('click', navigateToDashboard);
+
+  // Cerrar modales activos y panel lateral con Escape
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      document.querySelectorAll('.modal-overlay.active').forEach(m => {
+        if (m.id !== 'loginModal') m.classList.remove('active');
+      });
+      if (sidePanel && sidePanel.classList.contains('active')) closeSidePanel();
+    }
+  });
+
+  // Actualizar banner real #idsAlertBanner ante eventos de Suricata IDS
+  function updateIdsAlertBanner(logObj) {
+    if (!logObj) return;
+    const isIds = logObj.vendor === 'Suricata IDS' || String(logObj.topics || '').startsWith('ids') || String(logObj.message || '').includes('[IDS ALERT]');
+    if (!isIds) return;
+    const banner = document.getElementById('idsAlertBanner');
+    if (!banner) return;
+    const tsEl = document.getElementById('idsAlertTimestamp');
+    const msgEl = document.getElementById('idsAlertMsg');
+    const srcEl = document.getElementById('idsAlertSrc');
+    const dstEl = document.getElementById('idsAlertDst');
+    const sevEl = document.getElementById('idsAlertSeverity');
+
+    if (tsEl) tsEl.textContent = formatTimestamp(logObj.timestamp);
+    if (msgEl) msgEl.textContent = logObj.message || 'Alerta IDS detectada';
+    const flowMatch = String(logObj.message || '').match(/(\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?)\s*->\s*(\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?)/);
+    if (srcEl) srcEl.textContent = flowMatch ? flowMatch[1] : (logObj.host || '--');
+    if (dstEl) dstEl.textContent = flowMatch ? flowMatch[2] : '--';
+    if (sevEl) sevEl.textContent = (logObj.severity || 'warning').toUpperCase();
+    banner.style.display = 'flex';
+  }
+
+  // Verificar sesión activa vía Cookie HttpOnly
+  verifyStoredSession();
 
   loginForm.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -383,7 +448,7 @@ document.addEventListener('DOMContentLoaded', () => {
     geoIpInFlight[ip] = (async () => {
       try {
         const res = await fetch(`/api/geoip/${encodeURIComponent(ip)}`, {
-          headers: { 'Authorization': `Bearer ${authToken}` }
+          credentials: 'same-origin'
         });
         if (!res.ok) return null;
         const data = await res.json();
@@ -469,37 +534,36 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function verifyStoredSession() {
     fetch('/api/auth/me', {
-      headers: { 'Authorization': `Bearer ${authToken}` }
+      credentials: 'same-origin'
     })
     .then(res => res.ok ? res.json() : { success: false })
     .then(data => {
       if (data && data.success) {
+        isAuthenticated = true;
         startAuthenticatedApp();
       } else {
-        localStorage.removeItem('omnivision_token');
-        authToken = '';
+        isAuthenticated = false;
       }
     })
     .catch(() => {
-      localStorage.removeItem('omnivision_token');
-      authToken = '';
+      isAuthenticated = false;
     });
   }
 
   function doLogin(password) {
     const btn = document.getElementById('btnLogin');
     if (btn) btn.textContent = 'Verificando...';
-    
+
     fetch('/api/login', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password })
     })
     .then(res => res.json())
     .then(data => {
       if (data.success) {
-        authToken = data.token;
-        localStorage.setItem('omnivision_token', authToken);
+        isAuthenticated = true;
         loginError.textContent = '';
         if (btn) btn.textContent = 'Desbloquear Panel';
         startAuthenticatedApp();
@@ -517,7 +581,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function fetchSettings() {
     fetch('/api/settings', {
-      headers: { 'Authorization': `Bearer ${authToken}` }
+      credentials: 'same-origin'
     })
     .then(res => res.json())
     .then(data => {
@@ -530,26 +594,27 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function fetchInitialLogs() {
     fetch('/api/logs?limit=10000', {
-      headers: { 'Authorization': `Bearer ${authToken}` }
+      credentials: 'same-origin'
     })
       .then(res => res.json())
       .then(data => {
         if (data.success && data.logs) {
           logsStore = data.logs.reverse(); // Newest first
-          
+
           logsStore.forEach(logObj => {
             logObj.timeMs = new Date(logObj.timestamp).getTime();
             extractNetworkEndpoints(logObj);
           });
 
-          // Show active arcs for all external attempts within the configured TTL (default 10 min)
+          const latestIds = logsStore.find(l => l.vendor === 'Suricata IDS' || String(l.topics || '').startsWith('ids'));
+          if (latestIds) updateIdsAlertBanner(latestIds);
+
           refreshRecentRadarArcs();
 
           if (logsStore.length > 0) {
-            // Set last received time to the timestamp of the most recent log
             lastLogReceivedTime = new Date(logsStore[0].timestamp).getTime();
           }
-          
+
           updateStats();
           renderLogs();
         }
@@ -559,9 +624,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
   let lastLogReceivedTime = 0;
 
-  function connectWebSocket() {
+  async function connectWebSocket() {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws/logs?token=${authToken}`;
+    let wsUrl = `${protocol}//${window.location.host}/ws/logs`;
+
+    try {
+      const ticketRes = await fetch('/api/auth/ws-ticket', { method: 'POST', credentials: 'same-origin' });
+      if (ticketRes.ok) {
+        const tData = await ticketRes.json();
+        if (tData && tData.ticket) {
+          wsUrl = `${protocol}//${window.location.host}/ws/logs?ticket=${encodeURIComponent(tData.ticket)}`;
+        }
+      }
+    } catch (_) {}
 
     setConnectionStatus('connecting', 'Conectando WebSocket...');
     ws = new WebSocket(wsUrl);
@@ -609,7 +684,8 @@ document.addEventListener('DOMContentLoaded', () => {
         // Trigger Alert if enabled
         if (alertsEnabled) {
           if (logObj.severity === 'error' || logObj.severity === 'critical' || (logObj.topics && logObj.topics.includes('account'))) {
-            triggerAlert(logObj);
+            updateIdsAlertBanner(logObj);
+          triggerAlert(logObj);
           }
         }
       } catch (err) {
@@ -1179,11 +1255,30 @@ document.addEventListener('DOMContentLoaded', () => {
           return false;
         }
       }
-      // Search query filter
+      // Search query filter (soporta filtros estructurados clave=valor + texto libre)
       if (searchQuery.trim() !== '') {
-        const query = searchQuery.toLowerCase();
-        const fullText = `${log.timestamp} ${log.host} ${log.topics} ${log.message} ${log.raw}`.toLowerCase();
-        return fullText.includes(query);
+        const tokens = searchQuery.trim().match(/(?:[^\s"]+|"[^"]*")+/g) || [];
+        const fullText = `${log.timestamp} ${log.host} ${log.vendor || ''} ${log.topics} ${log.severity} ${log.message} ${log.raw}`.toLowerCase();
+        for (const rawToken of tokens) {
+          const kvMatch = rawToken.match(/^([a-zA-Z_]+)=(.+)$/);
+          if (kvMatch) {
+            const key = kvMatch[1].toLowerCase();
+            const val = kvMatch[2].replace(/^"|"$/g, '').toLowerCase();
+            if (!val) continue;
+            if (key === 'vendor' && !String(log.vendor || '').toLowerCase().includes(val)) return false;
+            else if (key === 'severity' && String(log.severity || '').toLowerCase() !== val) return false;
+            else if (key === 'host' && !String(log.host || '').toLowerCase().includes(val)) return false;
+            else if (key === 'src_ip' && !String(log.srcIp || log.message || '').toLowerCase().includes(val)) return false;
+            else if (key === 'dst_ip' && !String(log.dstIp || log.message || '').toLowerCase().includes(val)) return false;
+            else if (key === 'dst_port' && !String(log.dstPort || log.message || '').toLowerCase().includes(val)) return false;
+            else if (key === 'proto' && !String(log.message || '').toLowerCase().includes(val)) return false;
+            else if (key === 'action' && !fullText.includes(val)) return false;
+            else if (!['vendor','severity','host','src_ip','dst_ip','dst_port','proto','action'].includes(key) && !fullText.includes(val)) return false;
+          } else {
+            const term = rawToken.replace(/^"|"$/g, '').toLowerCase();
+            if (term && !fullText.includes(term)) return false;
+          }
+        }
       }
       return true;
     });
@@ -1278,12 +1373,14 @@ document.addEventListener('DOMContentLoaded', () => {
       // Create distinct IPs without duplicates and exclude typical local IPs
       const distinctIps = [...new Set(ips)].filter(ip => !ip.startsWith('192.168.') && !ip.startsWith('10.') && !ip.match(/^172\.(1[6-9]|2[0-9]|3[0-1])\./));
       
-      let ipsHtml = ips.join(', ');
+      let ipsHtml = ips.map(ip => escapeHtml(ip)).join(', ');
       
       if (distinctIps.length > 0) {
         ipsHtml += `<div style="margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap;">`;
         distinctIps.forEach(ip => {
-          ipsHtml += `<a href="https://www.abuseipdb.com/check/${ip}" target="_blank" style="display:inline-block; padding: 4px 10px; background: rgba(239, 68, 68, 0.2); border: 1px solid var(--accent-red); color: #fff; border-radius: 6px; text-decoration: none; font-size: 0.75rem; font-weight: bold;">🔍 Investigar IP: ${ip}</a>`;
+          const safeIpText = escapeHtml(ip);
+          const safeIpUrl = encodeURIComponent(ip);
+          ipsHtml += `<a href="https://www.abuseipdb.com/check/${safeIpUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block; padding: 4px 10px; background: rgba(239, 68, 68, 0.2); border: 1px solid var(--accent-red); color: #fff; border-radius: 6px; text-decoration: none; font-size: 0.75rem; font-weight: bold;">🔍 Investigar IP: ${safeIpText}</a>`;
         });
         ipsHtml += `</div>`;
       }
@@ -1349,11 +1446,9 @@ document.addEventListener('DOMContentLoaded', () => {
   if (btnExecuteQuery && siemQueryInput) {
     btnExecuteQuery.addEventListener('click', () => {
       const q = siemQueryInput.value.trim();
-      const match = q.match(/action="?([^"\s|]+)"?/i) || q.match(/search\s+([^\s|]+)/i);
-      const term = match ? match[1] : (q.includes(' ') ? q.split(' ')[0] : q);
       if (searchInput) {
-        searchInput.value = term;
-        searchQuery = term;
+        searchInput.value = q;
+        searchQuery = q;
         renderLogs();
       }
     });
@@ -1490,7 +1585,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (q) url += `q=${encodeURIComponent(q)}&`;
 
       const res = await fetch(url, {
-        headers: { 'Authorization': `Bearer ${authToken}` }
+        credentials: 'same-origin'
       });
       const data = await res.json();
       
@@ -1517,7 +1612,7 @@ document.addEventListener('DOMContentLoaded', () => {
         `;
       }).join('');
     } catch (err) {
-      histLogsTbody.innerHTML = `<tr class="empty-row"><td colspan="5" style="padding:40px; color:#ef4444;">Error buscando en DB: ${err.message}</td></tr>`;
+      histLogsTbody.innerHTML = `<tr class="empty-row"><td colspan="5" style="padding:40px; color:#ef4444;">Error buscando en DB: ${escapeHtml(err.message)}</td></tr>`;
     }
   });
 
@@ -1576,9 +1671,9 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function fetchSuricataRulesStatus() {
-    if (!authToken) return;
+    if (!isAuthenticated) return;
     fetch('/api/suricata/rules-status', {
-      headers: { 'Authorization': `Bearer ${authToken}` }
+      credentials: 'same-origin'
     })
       .then(res => res.json())
       .then(data => {
@@ -1591,7 +1686,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   btnSettings.addEventListener('click', () => {
     fetch('/api/settings', {
-      headers: { 'Authorization': `Bearer ${authToken}` }
+      credentials: 'same-origin'
     })
       .then(res => res.json())
       .then(data => {
@@ -1624,9 +1719,9 @@ document.addEventListener('DOMContentLoaded', () => {
     
     fetch('/api/settings', {
       method: 'POST',
-      headers: { 
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${authToken}`
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json'
       },
       body: JSON.stringify(newSettings)
     })
@@ -1662,9 +1757,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
       fetch('/api/suricata/update-rules', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${authToken}`
+          'Content-Type': 'application/json'
         }
       })
       .then(res => res.json())
@@ -1706,14 +1801,24 @@ document.addEventListener('DOMContentLoaded', () => {
   function renderAliasTable() {
     aliasTbody.innerHTML = '';
     for (const [port, name] of Object.entries(currentAliases)) {
+      const safePort = escapeHtml(port);
       const tr = document.createElement('tr');
       tr.innerHTML = `
-        <td><span class="badge badge-info">${port}</span></td>
+        <td><span class="badge badge-info">${safePort}</span></td>
         <td>${escapeHtml(name)}</td>
-        <td><button class="btn btn-danger" style="padding: 4px 8px; font-size: 0.75rem;" onclick="deleteAlias('${port}')">Borrar</button></td>
+        <td><button type="button" class="btn btn-danger" data-action="delete-alias" data-port="${safePort}" style="padding: 4px 8px; font-size: 0.75rem;">Borrar</button></td>
       `;
       aliasTbody.appendChild(tr);
     }
+  }
+
+  if (aliasTbody) {
+    aliasTbody.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-action="delete-alias"]');
+      if (!btn) return;
+      const port = btn.dataset.port;
+      if (port) window.deleteAlias(port);
+    });
   }
 
   window.deleteAlias = (port) => {
@@ -1747,9 +1852,9 @@ document.addEventListener('DOMContentLoaded', () => {
     
     fetch('/api/settings', {
       method: 'POST',
-      headers: { 
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${authToken}`
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json'
       },
       body: JSON.stringify(appSettings)
     })
@@ -1883,7 +1988,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (permission === 'granted') enableAlerts();
           });
         } else {
-          alert('Las notificaciones están bloqueadas en tu navegador. Por favor, dales permiso desde el candado en la barra de direcciones.');
+          showToast('Las notificaciones están bloqueadas en tu navegador. Por favor, dales permiso desde el candado en la barra de direcciones.', 'error');
         }
       } else {
         // Fallback for browsers without notification support
@@ -1917,21 +2022,23 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnTestTelemetry = document.getElementById('btnTestTelemetry');
   if (btnTestTelemetry) {
     btnTestTelemetry.addEventListener('click', () => {
-      dropdownMenu.classList.remove('show');
+      dropdownMenu.classList.remove('active');
       fetch('/api/test-telemetry', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
-          'Authorization': `Bearer ${authToken}`,
           'Content-Type': 'application/json'
         }
       })
       .then(res => res.json())
       .then(data => {
         if (!data.success) {
-          alert('Error inyectando telemetría de prueba: ' + (data.error || 'Desconocido'));
+          showToast('Error inyectando telemetría de prueba: ' + (data.error || 'Desconocido'), 'error');
+        } else {
+          showToast(`Telemetría de prueba inyectada (${data.count || 0} eventos).`, 'success');
         }
       })
-      .catch(err => console.error('Error testing telemetry:', err));
+      .catch(err => showToast('Error inyectando telemetría: ' + err.message, 'error'));
     });
   }
 });

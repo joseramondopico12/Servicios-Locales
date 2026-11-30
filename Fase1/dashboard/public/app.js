@@ -1,19 +1,116 @@
 document.addEventListener('DOMContentLoaded', () => {
-  // Auth Token & Session State
-  const AUTH_TOKEN_KEY = 'jrdb_hub_auth_token';
+  // Auth Session State (Cookie HttpOnly gestionada por el servidor, sin tokens en localStorage)
   let currentUser = null;
 
-  // Interceptar window.fetch para inyectar Bearer Token automáticamente en todas las peticiones
+  // Helpers UI: Toast propio y Confirm Modal propio (sin alert()/confirm() nativos)
+  function showToast(message, type = 'info') {
+    let container = document.getElementById('jrdbToastContainer');
+    if (!container) {
+      container = document.createElement('div');
+      container.id = 'jrdbToastContainer';
+      container.style.cssText = 'position:fixed;bottom:20px;right:20px;z-index:9999;display:flex;flex-direction:column;gap:8px;max-width:360px;';
+      document.body.appendChild(container);
+    }
+    const toast = document.createElement('div');
+    const bgMap = {
+      error: 'rgba(239, 68, 68, 0.95)',
+      success: 'rgba(16, 185, 129, 0.95)',
+      warning: 'rgba(245, 158, 11, 0.95)',
+      info: 'rgba(30, 41, 59, 0.95)'
+    };
+    toast.style.cssText = `background:${bgMap[type] || bgMap.info};color:#fff;padding:10px 14px;border-radius:8px;font-size:0.82rem;box-shadow:0 8px 24px rgba(0,0,0,0.45);border:1px solid rgba(255,255,255,0.12);`;
+    toast.textContent = String(message || '');
+    container.appendChild(toast);
+    setTimeout(() => { toast.remove(); }, 4200);
+  }
+
+  function showConfirmModal(message) {
+    return new Promise((resolve) => {
+      const overlay = document.createElement('div');
+      overlay.className = 'modal-overlay active';
+      overlay.style.zIndex = '10000';
+      const card = document.createElement('div');
+      card.className = 'modal-card modal-sm';
+      card.style.maxWidth = '420px';
+
+      const header = document.createElement('div');
+      header.className = 'modal-header';
+      const title = document.createElement('div');
+      title.className = 'modal-title';
+      title.textContent = 'Confirmar acción';
+      header.appendChild(title);
+
+      const body = document.createElement('div');
+      body.className = 'modal-body';
+      const msgEl = document.createElement('p');
+      msgEl.style.cssText = 'margin:0 0 16px 0;color:#e2e8f0;font-size:0.88rem;';
+      msgEl.textContent = String(message || '');
+      const actions = document.createElement('div');
+      actions.className = 'form-actions';
+      actions.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;';
+
+      const btnCancel = document.createElement('button');
+      btnCancel.type = 'button';
+      btnCancel.className = 'btn btn-secondary btn-sm';
+      btnCancel.textContent = 'Cancelar';
+
+      const btnOk = document.createElement('button');
+      btnOk.type = 'button';
+      btnOk.className = 'btn btn-primary btn-sm';
+      btnOk.textContent = 'Confirmar';
+
+      const cleanup = (val) => {
+        document.removeEventListener('keydown', onKey);
+        overlay.remove();
+        resolve(val);
+      };
+      const onKey = (ev) => {
+        if (ev.key === 'Escape') cleanup(false);
+      };
+
+      btnCancel.addEventListener('click', () => cleanup(false));
+      btnOk.addEventListener('click', () => cleanup(true));
+      document.addEventListener('keydown', onKey);
+
+      actions.appendChild(btnCancel);
+      actions.appendChild(btnOk);
+      body.appendChild(msgEl);
+      body.appendChild(actions);
+      card.appendChild(header);
+      card.appendChild(body);
+      overlay.appendChild(card);
+      document.body.appendChild(overlay);
+      btnOk.focus();
+    });
+  }
+
+  function safeHttpUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return '#';
+    try {
+      const parsed = new URL(rawUrl.trim(), window.location.origin);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.href;
+      }
+    } catch (_) {}
+    return '#';
+  }
+
+  // Cerrar modales activos con tecla Escape (accesibilidad)
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      document.querySelectorAll('.modal-overlay.active').forEach(m => {
+        if (m.id !== 'loginModal') m.classList.remove('active');
+      });
+    }
+  });
+
+  // Interceptar window.fetch para enviar cookies HttpOnly (same-origin) y manejar 401
   const originalFetch = window.fetch;
   window.fetch = function(url, options = {}) {
-    const token = localStorage.getItem(AUTH_TOKEN_KEY);
-    const opts = { ...options };
+    const opts = { credentials: 'same-origin', ...options };
     opts.headers = { ...(opts.headers || {}) };
-    if (token && !opts.headers['Authorization'] && !opts.headers['authorization']) {
-      opts.headers['Authorization'] = `Bearer ${token}`;
-    }
     return originalFetch(url, opts).then(response => {
-      if (response.status === 401 && !url.includes('/api/auth/login') && !url.includes('/api/auth/me')) {
+      if (response.status === 401 && !String(url).includes('/api/auth/login') && !String(url).includes('/api/auth/me')) {
         showLoginModal('Sesión expirada o no autorizada. Inicia sesión de nuevo.');
       }
       return response;
@@ -26,7 +123,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let refreshTimer = null;
   let watchdogTimer = null;
   let allContainers = [];
-  let dashboardSettings = { remoteHostUrl: '', mikrotikIp: '192.168.88.1', apps: [] };
+  let dashboardSettings = { remoteHostUrl: '', mikrotikIp: '192.168.1.1', apps: [] };
   let currentTerminalContainerId = null;
   let currentTerminalContainerName = '';
 
@@ -179,8 +276,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function getDefaultWatchdogTargets() {
     return [
-      { id: "gateway", label: "Router MikroTik", host: "192.168.88.1", port: 80, enabled: true },
-      { id: "remote_vm", label: "Servidor / VM Remota", host: "192.168.1.150", port: 8082, enabled: true },
+      { id: "gateway", label: "Router Principal", host: "192.168.1.1", port: 80, enabled: true },
+      { id: "remote_vm", label: "Servidor / VM Remota", host: "192.168.1.100", port: 8082, enabled: false },
       { id: "dns_cloudflare", label: "Internet (Cloudflare)", host: "1.1.1.1", port: 53, enabled: true },
       { id: "dns_google", label: "Internet (Google DNS)", host: "8.8.8.8", port: 53, enabled: true }
     ];
@@ -209,15 +306,9 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function checkAuthSession() {
-    const token = localStorage.getItem(AUTH_TOKEN_KEY);
-    if (!token) {
-      showLoginModal();
-      return false;
-    }
-
     try {
       const resp = await originalFetch('/api/auth/me', {
-        headers: { 'Authorization': `Bearer ${token}` }
+        credentials: 'same-origin'
       });
       const data = await resp.json();
       if (resp.ok && (data.authenticated || data.success) && data.user) {
@@ -226,7 +317,6 @@ document.addEventListener('DOMContentLoaded', () => {
         hideLoginModal();
         return true;
       } else {
-        localStorage.removeItem(AUTH_TOKEN_KEY);
         showLoginModal();
         return false;
       }
@@ -390,6 +480,13 @@ document.addEventListener('DOMContentLoaded', () => {
           renderHostHardware(data.host || {});
           allContainers = data.containers || [];
           renderContainers(allContainers);
+          if (refreshStatusText) {
+            refreshStatusText.textContent = data.docker_degraded
+              ? 'Actualizado (Docker Proxy degradado)'
+              : `Actualizado ${data.timestamp || ''}`;
+          }
+        } else if (resp.status !== 401 && refreshStatusText) {
+          refreshStatusText.textContent = `Error HTTP ${resp.status} obteniendo métricas`;
         }
       } else {
         const remoteUrl = remoteHostInput.value.trim() || dashboardSettings.remoteHostUrl;
@@ -400,14 +497,26 @@ document.addEventListener('DOMContentLoaded', () => {
           renderHostHardware(data.host || {});
           allContainers = data.containers || [];
           renderContainers(allContainers);
-          remoteHostStatus.innerHTML = `<span style="color: var(--emerald);"><i class="fa-solid fa-signal"></i> En línea (${data.remote_url})</span>`;
+          remoteHostStatus.textContent = '';
+          const okSpan = document.createElement('span');
+          okSpan.style.color = 'var(--emerald)';
+          okSpan.textContent = `● En línea (${data.remote_url || ''})`;
+          remoteHostStatus.appendChild(okSpan);
         } else {
           const errMsg = data.error || `HTTP ${resp.status}: Sin respuesta`;
-          remoteHostStatus.innerHTML = `<span style="color: var(--red);" title="${errMsg}"><i class="fa-solid fa-circle-exclamation"></i> ${errMsg}</span>`;
+          remoteHostStatus.textContent = '';
+          const errSpan = document.createElement('span');
+          errSpan.style.color = 'var(--red)';
+          errSpan.title = errMsg;
+          errSpan.textContent = `⚠ ${errMsg}`;
+          remoteHostStatus.appendChild(errSpan);
         }
       }
     } catch (err) {
       console.error('Error fetching metrics:', err);
+      if (refreshStatusText) {
+        refreshStatusText.textContent = 'Sin conexión con el servidor de métricas';
+      }
     }
   }
 
@@ -617,31 +726,35 @@ document.addEventListener('DOMContentLoaded', () => {
         targetUrl = 'http://' + targetUrl.replace(/^\/+/, '');
       }
 
-      const iconClass = iconMap[app.icon] || (app.icon ? `fa-solid fa-${app.icon}` : 'fa-solid fa-cube');
-      const hostLabel = app.host ? `${app.host}${app.port ? ':' + app.port : ''}` : (app.port ? `Puerto :${app.port}` : 'Enlace Web');
+      const safeTargetUrl = safeHttpUrl(targetUrl);
+      const safeTargetAttr = escapeHtml(safeTargetUrl);
+      const safeAppId = escapeHtml(app.id);
+      const safeAppName = escapeHtml(app.name);
+      const iconClass = escapeHtml(iconMap[app.icon] || (app.icon ? `fa-solid fa-${app.icon}` : 'fa-solid fa-cube'));
+      const hostLabel = escapeHtml(app.host ? `${app.host}${app.port ? ':' + app.port : ''}` : (app.port ? `Puerto :${app.port}` : 'Enlace Web'));
 
       return `
-        <div class="app-card" id="cardApp_${app.id}">
+        <div class="app-card" id="cardApp_${safeAppId}">
           <div class="app-card-header">
             <div class="app-meta">
               <div class="app-icon">
                 <i class="${iconClass}"></i>
               </div>
               <div class="app-info">
-                <h3>${escapeHtml(app.name)}</h3>
+                <h3>${safeAppName}</h3>
               </div>
             </div>
             <div style="display: flex; align-items: center; gap: 6px;">
-              <span class="app-status-badge online" id="statusBadge_${app.id}">
+              <span class="app-status-badge online" id="statusBadge_${safeAppId}">
                 <i class="fa-solid fa-circle" style="font-size: 6px;"></i> ONLINE
               </span>
-              <button onclick="duplicateAppCard('${app.id}')" class="btn-card-action" title="Duplicar / Clonar servicio">
+              <button type="button" data-action="duplicate-app" data-app-id="${safeAppId}" class="btn-card-action" title="Duplicar / Clonar servicio" aria-label="Duplicar ${safeAppName}">
                 <i class="fa-regular fa-copy"></i>
               </button>
-              <button onclick="openEditAppModal('${app.id}')" class="btn-card-action" title="Editar servicio">
+              <button type="button" data-action="edit-app" data-app-id="${safeAppId}" class="btn-card-action" title="Editar servicio" aria-label="Editar ${safeAppName}">
                 <i class="fa-solid fa-pen-to-square"></i>
               </button>
-              <button onclick="deleteAppCard('${app.id}', '${escapeHtml(app.name)}')" class="btn-card-action text-red" title="Eliminar del panel">
+              <button type="button" data-action="delete-app" data-app-id="${safeAppId}" data-app-name="${safeAppName}" class="btn-card-action text-red" title="Eliminar del panel" aria-label="Eliminar ${safeAppName}">
                 <i class="fa-solid fa-trash"></i>
               </button>
             </div>
@@ -650,9 +763,9 @@ document.addEventListener('DOMContentLoaded', () => {
           <p class="app-desc">${escapeHtml(app.description || '')}</p>
 
           <div class="app-footer">
-            <span class="app-endpoint font-mono" title="${targetUrl}">${hostLabel}</span>
+            <span class="app-endpoint font-mono" title="${safeTargetAttr}">${hostLabel}</span>
             <div style="display: flex; gap: 6px; align-items: center;">
-              <a href="${targetUrl}" target="_blank" class="btn-launch" title="Abrir: ${targetUrl}">
+              <a href="${safeTargetAttr}" target="_blank" rel="noopener noreferrer" class="btn-launch" title="Abrir: ${safeTargetAttr}">
                 <span>Abrir Servicio</span>
                 <i class="fa-solid fa-arrow-up-right-from-square"></i>
               </a>
@@ -661,6 +774,18 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
       `;
     }).join('');
+  }
+
+  if (appsGrid) {
+    appsGrid.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-action]');
+      if (!btn) return;
+      const action = btn.dataset.action;
+      const appId = btn.dataset.appId;
+      if (action === 'duplicate-app' && appId) window.duplicateAppCard(appId);
+      else if (action === 'edit-app' && appId) window.openEditAppModal(appId);
+      else if (action === 'delete-app' && appId) window.deleteAppCard(appId, btn.dataset.appName || '');
+    });
   }
 
   async function checkAppsHealth() {
@@ -754,7 +879,7 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 
   window.deleteAppCard = async function(appId, appName) {
-    if (!confirm(`¿Estás seguro de que deseas eliminar '${appName}' del panel de monitoreo y accesos?`)) return;
+    if (!(await showConfirmModal(`¿Estás seguro de que deseas eliminar '${appName}' del panel de monitoreo y accesos?`))) return;
     dashboardSettings.apps = (dashboardSettings.apps || []).filter(a => a.id !== appId);
     try {
       await fetch('/api/settings', {
@@ -764,8 +889,9 @@ document.addEventListener('DOMContentLoaded', () => {
       });
       renderApps(dashboardSettings.apps);
       checkAppsHealth();
+      showToast(`Servicio '${appName}' eliminado.`, 'success');
     } catch (e) {
-      alert(`Error al eliminar: ${e.message}`);
+      showToast(`Error al eliminar: ${e.message}`, 'error');
     }
   };
 
@@ -774,7 +900,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const appId = appFormId.value;
       const appName = document.getElementById('appFormName').value;
       if (!appId) return;
-      if (!confirm(`¿Eliminar definitivamente el panel '${appName}'?`)) return;
+      if (!(await showConfirmModal(`¿Eliminar definitivamente el panel '${appName}'?`))) return;
       dashboardSettings.apps = (dashboardSettings.apps || []).filter(a => a.id !== appId);
       try {
         await fetch('/api/settings', {
@@ -785,8 +911,9 @@ document.addEventListener('DOMContentLoaded', () => {
         renderApps(dashboardSettings.apps);
         checkAppsHealth();
         appModal.classList.remove('active');
+        showToast(`Panel '${appName}' eliminado.`, 'success');
       } catch (e) {
-        alert(`Error: ${e.message}`);
+        showToast(`Error: ${e.message}`, 'error');
       }
     });
   }
@@ -868,21 +995,18 @@ document.addEventListener('DOMContentLoaded', () => {
           <td class="font-mono text-emerald" style="font-size: 0.72rem;">${safePorts}</td>
           <td class="text-right" style="white-space: nowrap;">
             ${isLocal ? `
-              <button onclick="openContainerTerminal('${safeFullId}', '${safeName}')" class="btn btn-secondary btn-sm" style="background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.35); color: #34d399; margin-right: 4px;" title="Abrir terminal interactiva" aria-label="Abrir terminal de ${safeName}">
-                <i class="fa-solid fa-terminal"></i> Shell
-              </button>
-              <button onclick="openContainerLogs('${safeFullId}', '${safeName}')" class="btn btn-secondary btn-sm" style="margin-right: 4px;" title="Ver logs en vivo" aria-label="Ver logs de ${safeName}">
+              <button type="button" data-action="container-logs" data-cid="${safeFullId}" data-cname="${safeName}" class="btn btn-secondary btn-sm" style="margin-right: 4px;" title="Ver logs en vivo" aria-label="Ver logs de ${safeName}">
                 <i class="fa-solid fa-file-lines"></i> Logs
               </button>
-              <button onclick="restartContainer('${safeFullId}', '${safeName}')" class="container-action-btn action-restart" style="margin-right: 4px;" title="Reiniciar contenedor" aria-label="Reiniciar ${safeName}">
+              <button type="button" data-action="container-restart" data-cid="${safeFullId}" data-cname="${safeName}" class="container-action-btn action-restart" style="margin-right: 4px;" title="Reiniciar contenedor" aria-label="Reiniciar ${safeName}">
                 <i class="fa-solid fa-arrows-rotate"></i>
               </button>
               ${isRunning ? `
-                <button onclick="stopContainer('${safeFullId}', '${safeName}')" class="container-action-btn action-stop" title="Detener contenedor" aria-label="Detener ${safeName}">
+                <button type="button" data-action="container-stop" data-cid="${safeFullId}" data-cname="${safeName}" class="container-action-btn action-stop" title="Detener contenedor" aria-label="Detener ${safeName}">
                   <i class="fa-solid fa-stop"></i>
                 </button>
               ` : `
-                <button onclick="startContainer('${safeFullId}', '${safeName}')" class="container-action-btn action-start" title="Iniciar contenedor" aria-label="Iniciar ${safeName}">
+                <button type="button" data-action="container-start" data-cid="${safeFullId}" data-cname="${safeName}" class="container-action-btn action-start" title="Iniciar contenedor" aria-label="Iniciar ${safeName}">
                   <i class="fa-solid fa-play"></i>
                 </button>
               `}
@@ -895,6 +1019,21 @@ document.addEventListener('DOMContentLoaded', () => {
     }).join('');
   }
 
+  if (containersTbody) {
+    containersTbody.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-action]');
+      if (!btn) return;
+      const action = btn.dataset.action;
+      const cid = btn.dataset.cid;
+      const cname = btn.dataset.cname || '';
+      if (!cid) return;
+      if (action === 'container-logs') window.openContainerLogs(cid, cname);
+      else if (action === 'container-restart') window.restartContainer(cid, cname);
+      else if (action === 'container-stop') window.stopContainer(cid, cname);
+      else if (action === 'container-start') window.startContainer(cid, cname);
+    });
+  }
+
   containerSearchInput.addEventListener('input', () => {
     renderContainers(allContainers);
   });
@@ -903,12 +1042,12 @@ document.addEventListener('DOMContentLoaded', () => {
   // CONTAINER LOGS
   // ---------------------------------------------------------------------------
   window.openContainerLogs = async function(cId, cName) {
-    logsModalTitle.innerHTML = `Logs de <strong>${cName}</strong> (${cId.substring(0, 8)})`;
+    logsModalTitle.textContent = `Logs de ${cName} (${String(cId).substring(0, 8)})`;
     logsContent.textContent = 'Obteniendo registros del contenedor en tiempo real...';
     logsModal.classList.add('active');
 
     try {
-      const resp = await fetch(`/api/containers/${cId}/logs?tail=150`);
+      const resp = await fetch(`/api/containers/${encodeURIComponent(cId)}/logs?tail=150`);
       if (resp.ok) {
         const data = await resp.json();
         logsContent.textContent = data.logs || 'Sin registros disponibles.';
@@ -934,7 +1073,7 @@ document.addEventListener('DOMContentLoaded', () => {
   window.openContainerTerminal = function(cId, cName) {
     currentTerminalContainerId = cId;
     currentTerminalContainerName = cName;
-    terminalModalTitle.innerHTML = `Web Shell: <strong>${cName}</strong> (${cId.substring(0, 8)})`;
+    terminalModalTitle.textContent = `Web Shell: ${cName} (${String(cId).substring(0, 8)})`;
     terminalPrompt.textContent = `root@${cName}:/#`;
     terminalOutput.textContent = `[Conectado a la terminal de '${cName}']\nEscribe un comando sh o pulsa un atajo rápido:\n`;
     terminalInput.value = '';
@@ -989,43 +1128,49 @@ document.addEventListener('DOMContentLoaded', () => {
   // DOCKER CONTAINER LIFECYCLE (RESTART, START, STOP)
   // ---------------------------------------------------------------------------
   window.restartContainer = async function(cId, cName) {
-    if (!confirm(`¿Estás seguro de que deseas reiniciar el contenedor '${cName}'?`)) return;
+    if (!(await showConfirmModal(`¿Estás seguro de que deseas reiniciar el contenedor '${cName}'?`))) return;
     try {
       const resp = await fetch(`/api/containers/${encodeURIComponent(cId)}/restart`, { method: 'POST' });
+      const data = await resp.json().catch(() => ({}));
       if (resp.ok) {
+        showToast(data.message || `Contenedor '${cName}' reiniciado.`, 'success');
         fetchMetrics();
       } else {
-        alert(`Error al reiniciar contenedor '${cName}'.`);
+        showToast(data.error || `Error al reiniciar contenedor '${cName}'.`, 'error');
       }
     } catch (e) {
-      alert(`Error conectando con Docker: ${e.message}`);
+      showToast(`Error conectando con Docker: ${e.message}`, 'error');
     }
   };
 
   window.startContainer = async function(cId, cName) {
     try {
       const resp = await fetch(`/api/containers/${encodeURIComponent(cId)}/start`, { method: 'POST' });
+      const data = await resp.json().catch(() => ({}));
       if (resp.ok) {
+        showToast(data.message || `Contenedor '${cName}' iniciado.`, 'success');
         fetchMetrics();
       } else {
-        alert(`Error al iniciar el contenedor '${cName}'.`);
+        showToast(data.error || `Error al iniciar el contenedor '${cName}'.`, 'error');
       }
     } catch (e) {
-      alert(`Error conectando con Docker: ${e.message}`);
+      showToast(`Error conectando con Docker: ${e.message}`, 'error');
     }
   };
 
   window.stopContainer = async function(cId, cName) {
-    if (!confirm(`¿Estás seguro de que deseas detener el contenedor '${cName}'?`)) return;
+    if (!(await showConfirmModal(`¿Estás seguro de que deseas detener el contenedor '${cName}'?`))) return;
     try {
       const resp = await fetch(`/api/containers/${encodeURIComponent(cId)}/stop`, { method: 'POST' });
+      const data = await resp.json().catch(() => ({}));
       if (resp.ok) {
+        showToast(data.message || `Contenedor '${cName}' detenido.`, 'success');
         fetchMetrics();
       } else {
-        alert(`Error al detener el contenedor '${cName}'.`);
+        showToast(data.error || `Error al detener el contenedor '${cName}'.`, 'error');
       }
     } catch (e) {
-      alert(`Error conectando con Docker: ${e.message}`);
+      showToast(`Error conectando con Docker: ${e.message}`, 'error');
     }
   };
 
@@ -1042,6 +1187,24 @@ document.addEventListener('DOMContentLoaded', () => {
   if (btnCloseBackups) {
     btnCloseBackups.addEventListener('click', () => backupsModal.classList.remove('active'));
   }
+
+  window.downloadBackup = async function(filename) {
+    try {
+      const resp = await fetch(`/api/database/backups/${encodeURIComponent(filename)}`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      showToast(`Error descargando backup: ${e.message}`, 'error');
+    }
+  };
 
   async function fetchBackups() {
     backupsTbody.innerHTML = `
@@ -1067,24 +1230,6 @@ document.addEventListener('DOMContentLoaded', () => {
           return;
         }
 
-  window.downloadBackup = async function(filename) {
-    try {
-      const resp = await fetch(`/api/database/backups/${encodeURIComponent(filename)}`);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-    } catch (e) {
-      alert(`Error descargando backup: ${e.message}`);
-    }
-  };
-
         backupsTbody.innerHTML = backups.map(b => {
           const safeFile = escapeHtml(b.filename || '');
           const safeCreated = escapeHtml(b.created_formatted || b.created_at || '');
@@ -1099,10 +1244,10 @@ document.addEventListener('DOMContentLoaded', () => {
             <td class="font-mono text-cyan">${escapeHtml(String(b.size_mb))} MB</td>
             <td class="font-mono text-dim">${safeCreated}</td>
             <td class="text-right">
-              <button onclick="downloadBackup('${safeFile}')" class="btn btn-primary btn-sm" style="margin-right: 4px;" aria-label="Descargar ${safeFile}">
+              <button type="button" data-action="download-backup" data-file="${safeFile}" class="btn btn-primary btn-sm" style="margin-right: 4px;" aria-label="Descargar ${safeFile}">
                 <i class="fa-solid fa-download"></i> Descargar
               </button>
-              <button onclick="deleteBackup('${safeFile}')" class="btn btn-secondary btn-sm" style="color: var(--red);" aria-label="Eliminar ${safeFile}">
+              <button type="button" data-action="delete-backup" data-file="${safeFile}" class="btn btn-secondary btn-sm" style="color: var(--red);" aria-label="Eliminar ${safeFile}">
                 <i class="fa-solid fa-trash"></i>
               </button>
             </td>
@@ -1111,8 +1256,19 @@ document.addEventListener('DOMContentLoaded', () => {
         }).join('');
       }
     } catch (e) {
-      backupsTbody.innerHTML = `<tr><td colspan="4" class="table-loading text-red">Error cargando backups: ${e.message}</td></tr>`;
+      backupsTbody.innerHTML = `<tr><td colspan="4" class="table-loading text-red">Error cargando backups: ${escapeHtml(e.message)}</td></tr>`;
     }
+  }
+
+  if (backupsTbody) {
+    backupsTbody.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-action]');
+      if (!btn) return;
+      const file = btn.dataset.file;
+      if (!file) return;
+      if (btn.dataset.action === 'download-backup') window.downloadBackup(file);
+      else if (btn.dataset.action === 'delete-backup') window.deleteBackup(file);
+    });
   }
 
   if (btnCreateBackupNow) {
@@ -1127,12 +1283,13 @@ document.addEventListener('DOMContentLoaded', () => {
         if (resp.ok) {
           backupAlertMsg.textContent = data.message || 'Copia de seguridad creada correctamente.';
           backupAlertMsg.style.display = 'block';
+          showToast(data.message || 'Backup creado correctamente.', 'success');
           fetchBackups();
         } else {
-          alert('Error creando backup: ' + (data.error || 'Error desconocido'));
+          showToast('Error creando backup: ' + (data.error || 'Error desconocido'), 'error');
         }
       } catch (e) {
-        alert('Fallo de conexión al crear backup: ' + e.message);
+        showToast('Fallo de conexión al crear backup: ' + e.message, 'error');
       } finally {
         btnCreateBackupNow.disabled = false;
         btnCreateBackupNow.innerHTML = '<i class="fa-solid fa-plus"></i> <span>📦 Crear Backup Ahora</span>';
@@ -1141,16 +1298,17 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   window.deleteBackup = async function(filename) {
-    if (!confirm(`¿Eliminar la copia de seguridad '${filename}'?`)) return;
+    if (!(await showConfirmModal(`¿Eliminar la copia de seguridad '${filename}'?`))) return;
     try {
       const resp = await fetch(`/api/database/backups/${encodeURIComponent(filename)}`, { method: 'DELETE' });
       if (resp.ok) {
+        showToast(`Backup '${filename}' eliminado.`, 'success');
         fetchBackups();
       } else {
-        alert('Error eliminando archivo.');
+        showToast('Error eliminando archivo.', 'error');
       }
     } catch (e) {
-      alert('Error de conexión: ' + e.message);
+      showToast('Error de conexión: ' + e.message, 'error');
     }
   };
 
@@ -1227,16 +1385,22 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       try {
-        await fetch('/api/settings', {
+        const resp = await fetch('/api/settings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ apps: dashboardSettings.apps })
         });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          showToast(data.error || 'Error al guardar servicio', 'error');
+          return;
+        }
         renderApps(dashboardSettings.apps);
         checkAppsHealth();
         if (appModal) appModal.classList.remove('active');
+        showToast('Servicio guardado correctamente.', 'success');
       } catch (err) {
-        alert('Error al guardar servicio: ' + err.message);
+        showToast('Error al guardar servicio: ' + err.message, 'error');
       }
     });
   }
@@ -1263,7 +1427,15 @@ document.addEventListener('DOMContentLoaded', () => {
     const previewUrl = portVal ? `http://${host}:${portVal}/` : `http://${host}/`;
 
     appUrlLivePreview.style.display = 'block';
-    appUrlLivePreview.innerHTML = `<i class="fa-solid fa-link"></i> Enlace: <strong style="color:#fff;">${previewUrl}</strong>`;
+    appUrlLivePreview.textContent = '';
+    const icon = document.createElement('i');
+    icon.className = 'fa-solid fa-link';
+    const strong = document.createElement('strong');
+    strong.style.color = '#fff';
+    strong.textContent = previewUrl;
+    appUrlLivePreview.appendChild(icon);
+    appUrlLivePreview.appendChild(document.createTextNode(' Enlace: '));
+    appUrlLivePreview.appendChild(strong);
   }
 
   if (appFormHost) appFormHost.addEventListener('input', updateAppUrlLivePreview);
@@ -1287,18 +1459,23 @@ document.addEventListener('DOMContentLoaded', () => {
       if (remoteHostInput) remoteHostInput.value = url;
 
       try {
-        await fetch('/api/settings', {
+        const resp = await fetch('/api/settings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             remoteHostUrl: url
           })
         });
-
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          showToast(data.error || 'Error al guardar configuración', 'error');
+          return;
+        }
         if (settingsModal) settingsModal.classList.remove('active');
+        showToast('Configuración guardada.', 'success');
         if (currentTarget === 'remote') fetchMetrics();
       } catch (err) {
-        alert(`Error al guardar configuración: ${err.message}`);
+        showToast(`Error al guardar configuración: ${err.message}`, 'error');
       }
     });
   }
@@ -1351,9 +1528,18 @@ document.addEventListener('DOMContentLoaded', () => {
   // SETTINGS BACKUP EXPORT & IMPORT (JSON BACKUP / RESTORE)
   // ---------------------------------------------------------------------------
   if (btnExportSettings) {
-    btnExportSettings.addEventListener('click', () => {
-      const token = localStorage.getItem(AUTH_TOKEN_KEY) || '';
-      window.location.href = `/api/settings/export?token=${encodeURIComponent(token)}`;
+    btnExportSettings.addEventListener('click', async () => {
+      try {
+        const resp = await fetch('/api/auth/ticket', { method: 'POST' });
+        const data = await resp.json();
+        if (resp.ok && data.ticket) {
+          window.location.href = `/api/settings/export?ticket=${encodeURIComponent(data.ticket)}`;
+        } else {
+          showToast('No se pudo generar ticket de exportación.', 'error');
+        }
+      } catch (e) {
+        showToast('Error exportando configuración: ' + e.message, 'error');
+      }
     });
   }
 
@@ -1424,13 +1610,13 @@ document.addEventListener('DOMContentLoaded', () => {
       try {
         const resp = await originalFetch('/api/auth/login', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username, password })
         });
         const data = await resp.json();
 
-        if (resp.ok && data.success && data.token) {
-          localStorage.setItem(AUTH_TOKEN_KEY, data.token);
+        if (resp.ok && data.success && data.user) {
           currentUser = data.user;
           applyUserRoleUI(currentUser);
           hideLoginModal();
@@ -1465,8 +1651,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Logout Handler
   if (btnLogout) {
-    btnLogout.addEventListener('click', () => {
-      localStorage.removeItem(AUTH_TOKEN_KEY);
+    btnLogout.addEventListener('click', async () => {
+      try {
+        await fetch('/api/auth/logout', { method: 'POST' });
+      } catch (_) {}
       location.reload();
     });
   }
@@ -1581,7 +1769,7 @@ document.addEventListener('DOMContentLoaded', () => {
               <td class="font-mono text-dim" style="font-size: 0.72rem;">${u.created_at ? new Date(u.created_at).toLocaleDateString('es-ES') : '--'}</td>
               <td class="text-right">
                 ${!isMe ? `
-                  <button onclick="deleteUserAccount('${escapeHtml(u.username)}')" class="btn btn-secondary btn-sm" style="color: var(--red);" title="Eliminar cuenta">
+                  <button type="button" data-action="delete-user" data-username="${escapeHtml(u.username)}" class="btn btn-secondary btn-sm" style="color: var(--red);" title="Eliminar cuenta" aria-label="Eliminar ${escapeHtml(u.username)}">
                     <i class="fa-solid fa-trash"></i>
                   </button>
                 ` : '<span style="font-size: 0.72rem; color: var(--text-muted);">Activo</span>'}
@@ -1593,8 +1781,17 @@ document.addEventListener('DOMContentLoaded', () => {
         usersListTbody.innerHTML = `<tr><td colspan="4" class="table-loading text-red">Error cargando lista de usuarios.</td></tr>`;
       }
     } catch (e) {
-      usersListTbody.innerHTML = `<tr><td colspan="4" class="table-loading text-red">Error: ${e.message}</td></tr>`;
+      usersListTbody.innerHTML = `<tr><td colspan="4" class="table-loading text-red">Error: ${escapeHtml(e.message)}</td></tr>`;
     }
+  }
+
+  if (usersListTbody) {
+    usersListTbody.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-action="delete-user"]');
+      if (!btn) return;
+      const username = btn.dataset.username;
+      if (username) window.deleteUserAccount(username);
+    });
   }
 
   if (createUserForm) {
@@ -1638,17 +1835,18 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   window.deleteUserAccount = async function(username) {
-    if (!confirm(`¿Estás seguro de que deseas eliminar al usuario '${username}'?`)) return;
+    if (!(await showConfirmModal(`¿Estás seguro de que deseas eliminar al usuario '${username}'?`))) return;
     try {
       const resp = await fetch(`/api/auth/users/${encodeURIComponent(username)}`, { method: 'DELETE' });
       const data = await resp.json();
       if (resp.ok && data.success) {
+        showToast(`Usuario '${username}' eliminado.`, 'success');
         fetchUsersList();
       } else {
-        alert(data.error || 'Error al eliminar usuario.');
+        showToast(data.error || 'Error al eliminar usuario.', 'error');
       }
     } catch (e) {
-      alert('Error: ' + e.message);
+      showToast('Error: ' + e.message, 'error');
     }
   };
 
