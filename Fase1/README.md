@@ -21,10 +21,9 @@
 1. **Reverse Proxy TLS Local (`reverse-proxy` — Caddy :80/:443/:8443):** Terminación HTTPS local automática (`tls internal`) con redirección `80 -> 443` y cabecera `Strict-Transport-Security`, eliminando el tráfico HTTP en claro.
 2. **Docker Socket Proxy (`docker-socket-proxy` — Red interna aislada):** Aísla `/var/run/docker.sock` con mínimo privilegio (`EXEC=0`, `BUILD=0`, `IMAGES=0`, `POST=0` por defecto).
 3. **Centro de Control & Monitor de Host (`dashboard` — interno :3000 vía HTTPS :443):** Monitoreo de telemetría de hardware (CPU, RAM, Red I/O, Disco), lanzador de aplicaciones, copias de seguridad reales de MongoDB en `.tar.gz` verificadas con cabecera gzip y sesiones con cookies `HttpOnly` + revocación `tokenVersion`.
-4. **SIEM & Centro de Logs OmniVision (`omnivision-ui` — interno :8080 vía HTTPS :8443 & Syslog :514):** Ingesta Syslog en tiempo real desde routers MikroTik y detección de intrusiones con motor **Suricata IDS** vía *TZSP packet streaming*, geolocalización GeoIP, banner de alertas IDS y filtro estructurado `clave=valor`.
-5. **Sidecar `suricata-updater` (perfil `ids-updater`):** Actualización aislada de firmas Suricata sin otorgar `docker exec` a la UI web.
-6. **Streaming Multimedia Stremio (Puerto 11470):** Servidor local de caché de streaming acelerado.
-7. **Motor de Datos Central (MongoDB 6.0):** Persistencia interna con rotación automática mediante índices TTL a 90 días.
+4. **SIEM & Centro de Logs OmniVision (`omnivision-ui` — interno :8080 vía HTTPS :8443 & Syslog :514):** Ingesta Syslog en tiempo real desde routers MikroTik, geolocalización GeoIP y filtro estructurado `clave=valor`.
+5. **Streaming Multimedia Stremio (Puerto 11470):** Servidor local de caché de streaming acelerado.
+6. **Motor de Datos Central (MongoDB 6.0):** Persistencia interna con rotación automática mediante índices TTL a 90 días.
 
 ---
 
@@ -35,9 +34,8 @@
 | **Reverse Proxy (Caddy)** | `80`, `443`, `8443` | `80`, `443`, `8443` | HTTPS / WSS | Terminación TLS local para Dashboard (`:443`) y OmniVision (`:8443`) | [https://localhost](https://localhost) | `caddy version` |
 | **Docker Socket Proxy** | *Ninguno* | `2375` | HTTP interno | Aislamiento de `/var/run/docker.sock` (`EXEC=0`) en `docker_proxy_net` | *Red Interna* | `GET /_ping` |
 | **JRDB Operations Hub** | *vía Caddy `:443`* | `3000` | HTTP interno | Panel principal, monitor de host, backups MongoDB reales y lanzador | [https://localhost](https://localhost) | `GET /api/health` |
-| **OmniVision SIEM Hub** | *vía Caddy `:8443`* | `8080` | HTTP / WS interno | Visualizador Syslog MikroTik, mapa GeoIP y alertas Suricata | [https://localhost:8443](https://localhost:8443) | `GET /api/health` |
+| **OmniVision SIEM Hub** | *vía Caddy `:8443`* | `8080` | HTTP / WS interno | Visualizador Syslog MikroTik y mapa GeoIP | [https://localhost:8443](https://localhost:8443) | `GET /api/health` |
 | **Syslog Ingestion Engine** | `514` | `514` | UDP / TCP | Receptor Syslog-ng RFC5424 (permisos de grupo `1000` / `0660`) | `syslog://<IP_HOST>:514` | `syslog-ng-ctl stats` |
-| **Suricata IDS Engine** | `37008` | `37008` | UDP | Ingesta de paquetes duplicados (TZSP) desde MikroTik | `tzsp://<IP_HOST>:37008` | `pidof suricata` |
 | **Stremio Engine** | `11470` | `11470` | HTTP | Servidor multimedia y acelerador de streaming | [http://localhost:11470](http://localhost:11470) | `GET /stats.json` |
 | **MongoDB Core (DB)** | *Ninguno* | `27017` | TCP | Base de datos persistente (aislada en red interna `servicios_net`) | *Red Interna Docker* | `mongosh admin ping` |
 
@@ -58,7 +56,6 @@ graph TD
             Hub["Operations Hub (:3000)<br/><i>USER node · /api/health</i>"]
             Omni["OmniVision SIEM (:8080)<br/><i>USER node · /api/health</i>"]
             Syslog["Syslog-ng Engine (:514)"]
-            Suri["Suricata IDS (:37008)"]
             Strem["Stremio Server (:11470)"]
             Mongo[("MongoDB 6.0 (:27017)<br/><i>healthcheck: mongosh ping</i>")]
         end
@@ -68,9 +65,7 @@ graph TD
     end
 
     MikroTik -->|Syslog RFC5424 UDP/TCP :514| Syslog
-    MikroTik -->|TZSP Stream UDP :37008| Suri
     Syslog -->|router.log 0660| Omni
-    Suri -->|fast.log ro| Omni
     Clients -->|HTTPS :443| Proxy
     Clients -->|HTTPS/WSS :8443| Proxy
     Proxy --> Hub
@@ -104,7 +99,7 @@ Centro de auditoría y ciberseguridad con streaming por WebSockets de los evento
 
 ### Requisitos Previos
 - **Docker Engine 24.0+** y **Docker Compose v2.0+** instalados en el host (Linux Photon OS / Debian / Ubuntu, o Windows con WSL2).
-- Puertos disponibles en el host: `80`, `443`, `8443`, `11470`, `514` (UDP/TCP) y `37008` (UDP).
+- Puertos disponibles en el host: `80`, `443`, `8443`, `11470` y `514` (UDP/TCP).
 
 ### Paso 1: Configurar Variables de Entorno
 Copia la plantilla `.env.example` como `.env` y personaliza los parámetros del entorno:
@@ -122,13 +117,10 @@ Configura en `.env` (ver lista completa en `.env.example`):
 - `AUTH_SECRET`: Secreto criptográfico aleatorio (32+ caracteres) para firma de cookies `HttpOnly`.
 - `ROUTER_IP` y `REMOTE_ALLOWED_HOSTS`: IP del router (`192.168.1.1`) y lista blanca de hosts remotos permitidos.
 
-### Pruebas Automatizadas y Actualización de Firmas Suricata
+### Pruebas Automatizadas
 ```bash
 # Ejecutar tests unitarios de seguridad, SSRF y validación (Node 20+)
 node --test shared/tests/*.test.js
-
-# Actualizar firmas Suricata mediante sidecar aislado (sin docker exec en UI)
-docker compose --profile ids-updater run --rm suricata-updater
 ```
 
 ### Paso 2: Desplegar y Compilar los Contenedores

@@ -33,12 +33,12 @@ Este documento detalla la arquitectura técnica, especificación de contenedores
 
 ## 1. Visión General de la Infraestructura
 
-El entorno de la **Fase 1 (v1.1)** está orquestado mediante **Docker Compose v2** sobre dos redes virtuales aisladas (`servicios_net` y `docker_proxy_net` interna). Integra los 6 servicios funcionales principales junto con `reverse-proxy` (Caddy TLS) y `docker-socket-proxy` (mínimo privilegio), más el sidecar bajo demanda `suricata-updater` (se retiraron `domo-hub` y `cve-radar` del stack):
+El entorno de la **Fase 1 (v1.1)** está orquestado mediante **Docker Compose v2** sobre dos redes virtuales aisladas (`servicios_net` y `docker_proxy_net` interna). Integra los 5 servicios funcionales principales junto con `reverse-proxy` (Caddy TLS) y `docker-socket-proxy` (mínimo privilegio) — se retiraron `domo-hub`, `cve-radar` y `suricata-ids` del stack:
 
 - **Reverse Proxy TLS Local (`reverse-proxy`):** Caddy `2.8.4-alpine` terminando HTTPS (`:443` Dashboard, `:8443` OmniVision) con `tls internal` y `Strict-Transport-Security`.
 - **Aislamiento Docker (`docker-socket-proxy`):** `tecnativa/docker-socket-proxy:v0.5.0` con `EXEC=0`, `BUILD=0`, `IMAGES=0` en red interna `docker_proxy_net`.
 - **Frontend & Orquestación:** Microservicios Node.js `20.18.1-alpine` (`USER node`, puertos internos no privilegiados `3000` y `8080`) con módulos compartidos en `Fase1/shared/`, cookies `HttpOnly; SameSite=Strict; Secure` y revocación por `tokenVersion`.
-- **Seguridad Perimetral & SIEM:** Syslog-ng `4.8.0` (RFC5424, permisos de grupo `1000`/`0660`), sonda Suricata IDS `7.0.7` (TZSP UDP `:37008`) y sidecar `suricata-updater`.
+- **Seguridad Perimetral & SIEM:** Syslog-ng `4.8.0` (RFC5424, permisos de grupo `1000`/`0660`).
 - **Base de Datos Central:** MongoDB `6.0.19` con índice TTL a 90 días y copias de seguridad reales `.tar.gz` verificadas con cabecera gzip (`1f 8b`).
 - **Sondas de Salud Estandarizadas:** Todos los contenedores incluyen `healthcheck` supervisado por Docker Compose.
 
@@ -52,8 +52,7 @@ El entorno de la **Fase 1 (v1.1)** está orquestado mediante **Docker Compose v2
 | `docker-socket-proxy` | *Ninguno* | `2375` | HTTP interno | Proxy mínimo privilegio (`EXEC=0`) sobre `/var/run/docker.sock` | `docker_proxy_net` | `GET http://127.0.0.1:2375/_ping` |
 | `dashboard` | *vía Caddy `:443`* | `3000` | HTTP interno | JRDB Central Operations Hub (`USER node`) | Interno (`servicios_net`) | `GET http://127.0.0.1:3000/api/health` |
 | `syslog-engine` | **`514`** | `514` | UDP & TCP | Ingesta Syslog-ng (MikroTik RouterOS) | Red LAN | `syslog-ng-ctl stats` |
-| `omnivision-ui` | *vía Caddy `:8443`* | `8080` | HTTP / WS interno | OmniVision SIEM, Logs & Alertas IDS (`USER node`) | Interno (`servicios_net`) | `GET http://127.0.0.1:8080/api/health` |
-| `suricata-ids` | **`37008`** | `37008` | UDP | Ingesta TZSP Streaming desde Router | Red LAN | `pidof suricata` |
+| `omnivision-ui` | *vía Caddy `:8443`* | `8080` | HTTP / WS interno | OmniVision SIEM & Logs (`USER node`) | Interno (`servicios_net`) | `GET http://127.0.0.1:8080/api/health` |
 | `db` | *Ninguno* | `27017` | TCP / Mongo | MongoDB Core Persistence Engine | Interno (`servicios_net`) | `mongosh --eval "db.adminCommand('ping')"` |
 | `stremio-server` | **`11470`** | `11470` | TCP / HTTP | Stremio Local Torrent & Media Engine | LAN / Host | `GET http://127.0.0.1:11470/stats.json` |
 

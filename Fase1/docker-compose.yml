@@ -207,10 +207,8 @@ services:
       - DATA_DIR=/app/data
       - NODE_OPTIONS=--max-old-space-size=384
       - LOG_FILE=/var/log/syslog/router.log
-      - SURICATA_LOG_FILE=${SURICATA_LOG_FILE:-/var/log/suricata/fast.log}
       - MONGO_URL=${MONGO_OMNIVISION_URL:-mongodb://DB:27017/omnivision}
       - DOCKER_PROXY_URL=http://docker-socket-proxy:2375
-      - SURICATA_CONTAINER_NAME=Suricata_IDS
       - AUTH_SECRET=${AUTH_SECRET:?AUTH_SECRET is required in .env}
       - ADMIN_PASSWORD=${OMNIVISION_ADMIN_PASSWORD:?OMNIVISION_ADMIN_PASSWORD is required in .env}
       - COOKIE_SECURE=${COOKIE_SECURE:-true}
@@ -222,8 +220,6 @@ services:
     volumes:
       - omnivision_data:/app/data
       - omnivision_logs:/var/log/syslog
-      - omnivision_suricata_logs:/var/log/suricata:ro
-      - ./omnivision/suricata/rules:/var/lib/suricata/rules:ro
       - /etc/localtime:/etc/localtime:ro
     depends_on:
       syslog-engine:
@@ -246,72 +242,6 @@ services:
           - omnivision-ui
           - omnivision_syslog_ui
       docker_proxy_net:
-
-  # -------------------------------------------------------------------------
-  # SURICATA IDS ENGINE - SONDA DE DETECCIÓN DE INTRUSIONES
-  # -------------------------------------------------------------------------
-  suricata-ids:
-    image: jasonish/suricata:7.0.7
-    container_name: Suricata_IDS
-    restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    mem_limit: 1024m
-    cpus: 2.0
-    cap_add:
-      - NET_ADMIN
-      - NET_RAW
-      - SYS_NICE
-    ports:
-      - "37008:37008/udp" # Ingesta TZSP streaming desde MikroTik
-    volumes:
-      - ./omnivision/suricata/suricata.yaml:/etc/suricata/suricata.yaml:ro
-      - ./omnivision/suricata/rules:/var/lib/suricata/rules
-      - omnivision_suricata_logs:/var/log/suricata
-      - /etc/localtime:/etc/localtime:ro
-    environment:
-      - SURICATA_OPTIONS=-c /etc/suricata/suricata.yaml -i eth0
-    depends_on:
-      syslog-engine:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD-SHELL", "pidof suricata >/dev/null 2>&1 || exit 1"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 20s
-    logging: *default-logging
-    networks:
-      servicios_net:
-        aliases:
-          - Suricata_IDS
-          - suricata-ids
-          - omnivision_suricata_ids
-
-  # -------------------------------------------------------------------------
-  # SIDECAR AISLADO PARA ACTUALIZAR FIRMAS SURICATA (SIN DOCKER EXEC EN UI)
-  # Uso: docker compose --profile ids-updater run --rm suricata-updater
-  # -------------------------------------------------------------------------
-  suricata-updater:
-    image: jasonish/suricata:7.0.7
-    container_name: Suricata_Updater
-    profiles: ["ids-updater"]
-    restart: "no"
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    mem_limit: 512m
-    cpus: 1.0
-    entrypoint: ["/bin/sh", "-c", "suricata-update --no-test --output /var/lib/suricata/rules"]
-    volumes:
-      - ./omnivision/suricata/rules:/var/lib/suricata/rules
-      - /etc/localtime:/etc/localtime:ro
-    logging: *default-logging
-    networks:
-      - servicios_net
 
   # -------------------------------------------------------------------------
   # HISTORICAL DB (MongoDB)
@@ -391,8 +321,6 @@ volumes:
   omnivision_logs:
     driver: local
   omnivision_mongo_data:
-    driver: local
-  omnivision_suricata_logs:
     driver: local
   caddy_data:
     driver: local
