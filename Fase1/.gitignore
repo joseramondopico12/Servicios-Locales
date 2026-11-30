@@ -20,9 +20,9 @@
 certs/
 certificates/
 
-# Dependencias de paquetes Node.js
+# Dependencias de paquetes Node.js (package-lock.json se versiona para builds reproducibles con npm ci)
 node_modules/
-package-lock.json
+omnivision/data/
 
 # Registros de log locales y cachés
 *.log

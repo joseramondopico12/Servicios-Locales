@@ -1,0 +1,35 @@
+{
+	auto_https disable_redirects
+	local_certs
+}
+
+# Redirección HTTP -> HTTPS para el Dashboard principal
+:80 {
+	redir https://{host}{uri} 308
+}
+
+# Operations Dashboard (HTTPS interno con TLS local)
+:443 {
+	tls internal
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+	reverse_proxy dashboard:3000 {
+		header_up X-Forwarded-Proto https
+	}
+}
+
+# OmniVision SIEM Hub (HTTPS + WSS en puerto 8443)
+:8443 {
+	tls internal
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+	reverse_proxy omnivision-ui:8080 {
+		header_up X-Forwarded-Proto https
+	}
+}

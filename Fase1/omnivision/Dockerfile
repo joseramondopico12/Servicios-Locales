@@ -1,29 +1,24 @@
 # OmniVision Syslog Visualizer - Node.js Alpine Container
 FROM node:20.18.1-alpine
 
-# Working directory
 WORKDIR /app
 
-# Copy package requirements
-COPY package*.json ./
-
-# Install production dependencies and timezone data
+COPY omnivision/package*.json ./
 RUN apk add --no-cache tzdata
-RUN npm install --omit=dev
+RUN if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --omit=dev; fi
 
-# Copy application files
-COPY . .
-RUN chown -R node:node /app
+COPY shared ./shared
+COPY omnivision ./
+RUN mkdir -p /app/data && chown -R node:node /app
 
 USER node
 
-# Expose HTTP web server port
-EXPOSE 80
+EXPOSE 8080
 
-# Environment defaults
-ENV PORT=80
+ENV PORT=8080
+ENV DATA_DIR=/app/data
 ENV LOG_FILE=/var/log/syslog/router.log
 ENV SURICATA_LOG_FILE=/var/log/suricata/fast.log
+ENV TZ=Europe/Madrid
 
-# Run server
 CMD ["node", "server.js"]

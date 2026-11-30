@@ -6,14 +6,52 @@ x-logging: &default-logging
 
 services:
   # -------------------------------------------------------------------------
-  # JRDB CENTRAL OPERATIONS DASHBOARD & MONITOR (PUERTO 80 PRINCIPAL)
+  # DOCKER SOCKET PROXY DE MÍNIMOS PRIVILEGIOS (AISLA /var/run/docker.sock)
   # -------------------------------------------------------------------------
-  dashboard:
-    build:
-      context: ./dashboard
-      dockerfile: Dockerfile
-    image: jrdb_dashboard:1.2
-    container_name: dashboard
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:0.3.2
+    container_name: Docker_Socket_Proxy
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 128m
+    cpus: 0.5
+    environment:
+      - CONTAINERS=1
+      - INFO=1
+      - POST=${DOCKER_PROXY_ALLOW_POST:-0}
+      - EXEC=0
+      - BUILD=0
+      - IMAGES=0
+      - VOLUMES=0
+      - NETWORKS=0
+      - AUTH=0
+      - SECRETS=0
+      - SYSTEM=0
+      - SWARM=0
+      - TASKS=0
+      - SERVICES=0
+      - NODES=0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:2375/_ping || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging: *default-logging
+    networks:
+      - docker_proxy_net
+
+  # -------------------------------------------------------------------------
+  # REVERSE PROXY INTERNO CON TLS LOCAL (CADDY: HTTPS :443 y :8443)
+  # -------------------------------------------------------------------------
+  reverse-proxy:
+    image: caddy:2.8.4-alpine
+    container_name: Reverse_Proxy
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -21,35 +59,80 @@ services:
       - ALL
     cap_add:
       - NET_BIND_SERVICE
-    mem_limit: 512m
-    cpus: 1.0
+    mem_limit: 128m
+    cpus: 0.5
     ports:
       - "80:80"
+      - "443:443"
+      - "8443:8443"
+    volumes:
+      - ./proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+      - /etc/localtime:/etc/localtime:ro
+    depends_on:
+      dashboard:
+        condition: service_healthy
+      omnivision-ui:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "caddy version >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging: *default-logging
+    networks:
+      - servicios_net
+
+  # -------------------------------------------------------------------------
+  # JRDB CENTRAL OPERATIONS DASHBOARD & MONITOR (PUERTO INTERNO 3000)
+  # -------------------------------------------------------------------------
+  dashboard:
+    build:
+      context: .
+      dockerfile: ./dashboard/Dockerfile
+    image: jrdb_dashboard:1.3
+    container_name: dashboard
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    cpus: 1.0
+    expose:
+      - "3000"
     environment:
-      - PORT=80
+      - PORT=3000
       - NODE_OPTIONS=--max-old-space-size=384
       - HOST_PROC=/host/proc
       - HOST_SYS=/host/sys
       - MONGO_URL=${MONGO_DASHBOARD_URL:-mongodb://DB:27017/jrdb_dashboard}
+      - MONGO_OMNIVISION_URL=${MONGO_OMNIVISION_URL:-mongodb://DB:27017/omnivision}
+      - DOCKER_PROXY_URL=http://docker-socket-proxy:2375
       - AUTH_SECRET=${AUTH_SECRET:?AUTH_SECRET is required in .env}
-      - ADMIN_DEFAULT_PASSWORD=${ADMIN_DEFAULT_PASSWORD:-}
+      - ADMIN_DEFAULT_PASSWORD=${ADMIN_DEFAULT_PASSWORD:?ADMIN_DEFAULT_PASSWORD is required in .env}
       - ENABLE_CONTAINER_EXEC=${ENABLE_CONTAINER_EXEC:-false}
+      - COOKIE_SECURE=${COOKIE_SECURE:-true}
       - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}
       - ROUTER_IP=${ROUTER_IP:-192.168.1.1}
       - ROUTER_LABEL=${ROUTER_LABEL:-Router Gateway}
       - REMOTE_HOST_URL=${REMOTE_HOST_URL:-}
+      - REMOTE_ALLOWED_HOSTS=${REMOTE_ALLOWED_HOSTS:-}
       - TZ=${TZ:-Europe/Madrid}
     depends_on:
       db:
         condition: service_healthy
+      docker-socket-proxy:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:80/api/health || exit 1"]
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:3000/api/health || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 15s
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./dashboard/data:/app/data
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
@@ -60,6 +143,7 @@ services:
         aliases:
           - dashboard
           - jrdb_central_dashboard
+      docker_proxy_net:
 
   # -------------------------------------------------------------------------
   # OMNIVISION SYSLOG ENGINE (Puertos Syslog UDP/TCP 514)
@@ -74,6 +158,9 @@ services:
       - ALL
     cap_add:
       - NET_BIND_SERVICE
+      - CHOWN
+      - FOWNER
+      - DAC_OVERRIDE
     mem_limit: 384m
     cpus: 1.0
     ports:
@@ -83,6 +170,12 @@ services:
       - ./omnivision/syslog-ng.conf:/etc/syslog-ng/syslog-ng.conf:ro
       - omnivision_logs:/var/log/syslog
       - /etc/localtime:/etc/localtime:ro
+    healthcheck:
+      test: ["CMD-SHELL", "syslog-ng-ctl stats >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     logging: *default-logging
     networks:
       servicios_net:
@@ -92,48 +185,55 @@ services:
           - omnivision_syslog_engine
 
   # -------------------------------------------------------------------------
-  # OMNIVISION UI & SYS LOG CENTER (Puerto 8080)
+  # OMNIVISION UI & SYS LOG CENTER (PUERTO INTERNO 8080)
   # -------------------------------------------------------------------------
   omnivision-ui:
     build:
-      context: ./omnivision
-      dockerfile: Dockerfile
-    image: jrdb_omnivision_ui:1.2
+      context: .
+      dockerfile: ./omnivision/Dockerfile
+    image: jrdb_omnivision_ui:1.3
     container_name: Omnivision
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    cap_add:
-      - NET_BIND_SERVICE
     mem_limit: 512m
     cpus: 1.0
-    ports:
-      - "8080:80"
+    expose:
+      - "8080"
     environment:
-      - PORT=80
+      - PORT=8080
+      - DATA_DIR=/app/data
       - NODE_OPTIONS=--max-old-space-size=384
       - LOG_FILE=/var/log/syslog/router.log
       - SURICATA_LOG_FILE=${SURICATA_LOG_FILE:-/var/log/suricata/fast.log}
       - MONGO_URL=${MONGO_OMNIVISION_URL:-mongodb://DB:27017/omnivision}
+      - DOCKER_PROXY_URL=http://docker-socket-proxy:2375
       - SURICATA_CONTAINER_NAME=Suricata_IDS
+      - AUTH_SECRET=${AUTH_SECRET:?AUTH_SECRET is required in .env}
       - ADMIN_PASSWORD=${OMNIVISION_ADMIN_PASSWORD:?OMNIVISION_ADMIN_PASSWORD is required in .env}
+      - COOKIE_SECURE=${COOKIE_SECURE:-true}
+      - REMOTE_HOST_URL=${REMOTE_HOST_URL:-}
+      - REMOTE_ALLOWED_HOSTS=${REMOTE_ALLOWED_HOSTS:-}
+      - DASHBOARD_PUBLIC_URL=${DASHBOARD_PUBLIC_URL:-}
       - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}
       - TZ=${TZ:-Europe/Madrid}
     volumes:
+      - omnivision_data:/app/data
       - omnivision_logs:/var/log/syslog
       - omnivision_suricata_logs:/var/log/suricata:ro
       - ./omnivision/suricata/rules:/var/lib/suricata/rules:ro
-      - /var/run/docker.sock:/var/run/docker.sock:ro
       - /etc/localtime:/etc/localtime:ro
     depends_on:
       syslog-engine:
-        condition: service_started
+        condition: service_healthy
       db:
         condition: service_healthy
+      docker-socket-proxy:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:80/api/health || exit 1"]
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/api/health || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -145,9 +245,10 @@ services:
           - Omnivision
           - omnivision-ui
           - omnivision_syslog_ui
+      docker_proxy_net:
 
   # -------------------------------------------------------------------------
-  # SURICATA IDS ENGINE - SONDA DE DETECCIÓN DE INTRUSIONES (FASE 2)
+  # SURICATA IDS ENGINE - SONDA DE DETECCIÓN DE INTRUSIONES
   # -------------------------------------------------------------------------
   suricata-ids:
     image: jasonish/suricata:7.0.7
@@ -166,7 +267,7 @@ services:
     ports:
       - "37008:37008/udp" # Ingesta TZSP streaming desde MikroTik
     volumes:
-      - ./omnivision/suricata/suricata.yaml:/etc/suricata/suricata.yaml
+      - ./omnivision/suricata/suricata.yaml:/etc/suricata/suricata.yaml:ro
       - ./omnivision/suricata/rules:/var/lib/suricata/rules
       - omnivision_suricata_logs:/var/log/suricata
       - /etc/localtime:/etc/localtime:ro
@@ -174,7 +275,13 @@ services:
       - SURICATA_OPTIONS=-c /etc/suricata/suricata.yaml -i eth0
     depends_on:
       syslog-engine:
-        condition: service_started
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pidof suricata >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     logging: *default-logging
     networks:
       servicios_net:
@@ -182,6 +289,29 @@ services:
           - Suricata_IDS
           - suricata-ids
           - omnivision_suricata_ids
+
+  # -------------------------------------------------------------------------
+  # SIDECAR AISLADO PARA ACTUALIZAR FIRMAS SURICATA (SIN DOCKER EXEC EN UI)
+  # Uso: docker compose --profile ids-updater run --rm suricata-updater
+  # -------------------------------------------------------------------------
+  suricata-updater:
+    image: jasonish/suricata:7.0.7
+    container_name: Suricata_Updater
+    profiles: ["ids-updater"]
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    cpus: 1.0
+    entrypoint: ["/bin/sh", "-c", "suricata-update --no-test --output /var/lib/suricata/rules"]
+    volumes:
+      - ./omnivision/suricata/rules:/var/lib/suricata/rules
+      - /etc/localtime:/etc/localtime:ro
+    logging: *default-logging
+    networks:
+      - servicios_net
 
   # -------------------------------------------------------------------------
   # HISTORICAL DB (MongoDB)
@@ -238,6 +368,12 @@ services:
       - HOSTNAME=0.0.0.0
       - SERVER_PORT=11470
       - CORS_ORIGINS=${STREMIO_CORS_ORIGINS:-https://app.strem.io}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:11470/stats.json || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     logging: *default-logging
     networks:
       servicios_net:
@@ -250,13 +386,22 @@ services:
   # VOLUMENES Y REDES
   # -------------------------------------------------------------------------
 volumes:
+  omnivision_data:
+    driver: local
   omnivision_logs:
     driver: local
   omnivision_mongo_data:
     driver: local
   omnivision_suricata_logs:
     driver: local
+  caddy_data:
+    driver: local
+  caddy_config:
+    driver: local
 
 networks:
   servicios_net:
     driver: bridge
+  docker_proxy_net:
+    driver: bridge
+    internal: true

@@ -1,0 +1,15 @@
+# Excluir secretos, artefactos locales y datos en tiempo de ejecución del contexto Docker
+.env
+.env.*
+!.env.example
+**/node_modules
+dashboard/data
+omnivision/data
+stremio-cache
+docs
+img
+proxy/data
+*.log
+*.tar.gz
+.git
+.gitignore
