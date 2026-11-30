@@ -1,16 +1,19 @@
 {
 	auto_https disable_redirects
 	local_certs
+	default_sni {$PROXY_HOST:localhost}
 }
 
 # Redirección HTTP -> HTTPS para el Dashboard principal
-:80 {
+http://:80 {
 	redir https://{host}{uri} 308
 }
 
-# Operations Dashboard (HTTPS interno con TLS local)
-:443 {
-	tls internal
+# Operations Dashboard (HTTPS interno con TLS local para IP LAN y localhost)
+https://{$PROXY_HOST:localhost}, https://localhost, https://:443 {
+	tls internal {
+		on_demand
+	}
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options "nosniff"
@@ -21,9 +24,11 @@
 	}
 }
 
-# OmniVision SIEM Hub (HTTPS + WSS en puerto 8443)
-:8443 {
-	tls internal
+# OmniVision SIEM Hub (HTTPS + WSS en puerto 8443 para IP LAN y localhost)
+https://{$PROXY_HOST:localhost}:8443, https://localhost:8443, https://:8443 {
+	tls internal {
+		on_demand
+	}
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options "nosniff"
