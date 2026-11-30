@@ -4,7 +4,8 @@
   "description": "Central Operations Hub, Host & Docker Monitor, and App Launcher",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test ../shared/tests/*.test.js"
   },
   "dependencies": {
     "cors": "^2.8.5",

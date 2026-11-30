@@ -5,8 +5,40 @@ const net = require('net');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const zlib = require('zlib');
 const cors = require('cors');
 const crypto = require('crypto');
+
+const sharedDir = fs.existsSync(path.join(__dirname, 'shared'))
+  ? path.join(__dirname, 'shared')
+  : path.join(__dirname, '..', 'shared');
+
+const {
+  parseCookies,
+  setSessionCookie,
+  clearSessionCookie,
+  createSecurityHeadersMiddleware,
+  createCorsOptions,
+  createAntiScanMiddleware,
+  createLoginRateLimiter,
+  createTicketStore,
+  sendSafeError
+} = require(path.join(sharedDir, 'security'));
+const {
+  isSafeHttpUrl,
+  classifyIp,
+  parseAllowedHosts,
+  validateRemoteUrl
+} = require(path.join(sharedDir, 'ssrf-guard'));
+const {
+  DockerUnavailableError,
+  isValidContainerId,
+  dockerRequest
+} = require(path.join(sharedDir, 'docker-client'));
+const {
+  validateAppItem,
+  validateWatchdogTarget
+} = require(path.join(sharedDir, 'validation'));
 
 let MongoClient = null;
 try {
@@ -17,8 +49,9 @@ try {
 
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', 1);
 
-const PORT = process.env.PORT || 80;
+const PORT = process.env.PORT || 3000;
 const DATA_DIR = path.join(__dirname, 'data');
 const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
 const SETTINGS_FILE = path.join(DATA_DIR, 'dashboard-settings.json');
@@ -27,6 +60,8 @@ const USERS_FILE = path.join(DATA_DIR, 'users.json');
 const HOST_PROC = process.env.HOST_PROC || '/proc';
 const HOST_SYS = process.env.HOST_SYS || '/sys';
 const MONGO_URL = process.env.MONGO_URL || 'mongodb://DB:27017/jrdb_dashboard';
+const MONGO_OMNIVISION_URL = process.env.MONGO_OMNIVISION_URL || 'mongodb://DB:27017/omnivision';
+const SESSION_COOKIE_NAME = 'jrdb_session';
 
 const AUTH_SECRET = process.env.AUTH_SECRET || (() => {
   console.warn('⚠️ [ALERTA DE SEGURIDAD] AUTH_SECRET no definido en entorno; generando secreto efímero.');
@@ -37,87 +72,25 @@ const AUTH_SALT = 'jrdb_salt_sec_2026';
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 if (!fs.existsSync(BACKUPS_DIR)) fs.mkdirSync(BACKUPS_DIR, { recursive: true });
 
-// Definición de Content-Security-Policy (CSP) robusta
-const CSP_POLICY = [
-  "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com",
-  "font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com data:",
-  "img-src 'self' data: https: blob:",
-  "connect-src 'self' ws: wss: http: https:",
-  "frame-ancestors 'self'",
-  "base-uri 'self'",
-  "form-action 'self'"
-].join('; ');
-
-// Cabeceras de seguridad HTTP globales (Hardening CIS / OWASP)
-app.use((req, res, next) => {
-  res.removeHeader('X-Powered-By');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('X-XSS-Protection', '1; mode=block');
-  res.setHeader('Content-Security-Policy', CSP_POLICY);
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
-  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-  next();
-});
-
-// Middleware de bloqueo proactivo contra escaneos y exposición de secretos (.env, .git, actuator, swagger)
-app.use((req, res, next) => {
-  let normPath = '';
-  try {
-    normPath = decodeURIComponent(req.path || '').toLowerCase();
-  } catch (e) {
-    return res.status(400).json({ success: false, error: 'Ruta de solicitud malformada.' });
-  }
-  if (
-    normPath.startsWith('/.') ||
-    normPath.includes('/.') ||
-    normPath.includes('.env') ||
-    normPath.includes('.git') ||
-    normPath.includes('.svn') ||
-    normPath.includes('.bak') ||
-    normPath.includes('.conf') ||
-    /^\/docker(\/|$)/.test(normPath) ||
-    normPath.includes('docker-compose') ||
-    normPath.includes('dockerfile')
-  ) {
-    return res.status(403).json({ success: false, error: 'Acceso prohibido al recurso solicitado.' });
-  }
-  if (
-    normPath.includes('swagger') ||
-    normPath.includes('actuator') ||
-    normPath.includes('api-docs') ||
-    normPath.startsWith('/wp-')
-  ) {
-    return res.status(404).json({ success: false, error: 'Recurso no encontrado.' });
-  }
-  next();
-});
-
-const ALLOWED_ORIGINS = (process.env.CORS_ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
-app.use(cors({
-  origin: (origin, callback) => {
-    if (!origin) return callback(null, true); // Peticiones same-origin o CLI
-    if (ALLOWED_ORIGINS.length > 0 && ALLOWED_ORIGINS.includes(origin)) {
-      return callback(null, true);
-    }
-    try {
-      const u = new URL(origin);
-      if (u.hostname === 'localhost' || u.hostname === '127.0.0.1') {
-        return callback(null, true);
-      }
-    } catch (e) {}
-    return callback(new Error('Origen CORS no permitido'));
-  }
+// Cabeceras de seguridad HTTP globales (CSP endurecida sin 'unsafe-inline' en scripts)
+app.use(createSecurityHeadersMiddleware({
+  extraScriptSrc: ['https://cdnjs.cloudflare.com']
 }));
+
+// Middleware de bloqueo proactivo contra escaneos y exposición de secretos
+app.use(createAntiScanMiddleware());
+
+// CORS estricto: respeta CORS_ALLOWED_ORIGINS y soporta cookies HttpOnly
+app.use(cors(createCorsOptions(process.env.CORS_ALLOWED_ORIGINS || '')));
 app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname, 'public'), {
   maxAge: '15m',
   etag: true,
   dotfiles: 'deny'
 }));
+
+const ticketStore = createTicketStore({ ttlMs: 30 * 1000, maxTickets: 500 });
+const loginLimiter = createLoginRateLimiter({ windowMs: 60 * 1000, maxAttempts: 5, maxEntries: 2000 });
 
 // -----------------------------------------------------------------------------
 // AUTHENTICATION & RBAC STORAGE (MONGODB + FALLBACK LOCAL)
@@ -142,7 +115,6 @@ function verifyPassword(password, storedHash) {
     if (derivedBuf.length !== keyBuf.length) return false;
     return crypto.timingSafeEqual(derivedBuf, keyBuf);
   }
-  // Compatibilidad con hashes legacy HMAC-SHA256
   const legacyHash = crypto.createHmac('sha256', AUTH_SALT).update(String(password)).digest('hex');
   const storedBuf = Buffer.from(stored, 'utf8');
   const inputBuf = Buffer.from(legacyHash, 'utf8');
@@ -154,7 +126,8 @@ function generateToken(user) {
   const payload = {
     username: user.username,
     role: user.role || 'reader',
-    exp: Date.now() + (7 * 24 * 60 * 60 * 1000) // 7 días de validez
+    tv: Number(user.tokenVersion || 1),
+    exp: Date.now() + (7 * 24 * 60 * 60 * 1000)
   };
   const payloadBase64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const signature = crypto.createHmac('sha256', AUTH_SECRET).update(payloadBase64).digest('base64url');
@@ -179,34 +152,38 @@ function verifyToken(token) {
   }
 }
 
+function getRequiredInitialAdminPassword() {
+  const envPassword = (process.env.ADMIN_DEFAULT_PASSWORD || '').trim();
+  if (!envPassword || envPassword.length < 12) {
+    console.error('❌ [SEGURIDAD] ADMIN_DEFAULT_PASSWORD es obligatoria en el primer arranque y debe tener al menos 12 caracteres.');
+    process.exit(1);
+  }
+  return envPassword;
+}
+
 function initLocalUsersFallback() {
   if (!fs.existsSync(USERS_FILE)) {
-    const envPassword = (process.env.ADMIN_DEFAULT_PASSWORD || '').trim();
-    const isGenerated = !envPassword;
-    const defaultPassword = envPassword || crypto.randomBytes(12).toString('hex');
+    const defaultPassword = getRequiredInitialAdminPassword();
     const defaultUsers = [
       {
         username: 'admin',
         password_hash: hashPassword(defaultPassword),
         role: 'admin',
+        tokenVersion: 1,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString()
       }
     ];
-    fs.writeFileSync(USERS_FILE, JSON.stringify(defaultUsers, null, 2));
-    if (isGenerated) {
-      console.warn(`⚠️ [SEGURIDAD] ADMIN_DEFAULT_PASSWORD no definida. Contraseña inicial generada para usuario "admin": ${defaultPassword} (cámbiala al iniciar sesión).`);
-    } else {
-      console.log('🌱 [Auth Local] Usuario admin sembrado con contraseña configurada vía entorno.');
-    }
+    fs.writeFileSync(USERS_FILE, JSON.stringify(defaultUsers, null, 2), { mode: 0o600 });
+    console.log('🌱 [Auth Local] Usuario admin sembrado con contraseña configurada vía entorno.');
   }
 }
 
 async function initMongoAuth() {
-  initLocalUsersFallback(); // Garantiza persistencia local base siempre
+  initLocalUsersFallback();
 
   if (!MongoClient) {
-    console.log('ℹ️ Driver "mongodb" no disponible localmente; operando con almacenamiento de datos persistente.');
+    console.log('ℹ️ Driver "mongodb" no disponible localmente; operando con almacenamiento local.');
     return;
   }
 
@@ -215,17 +192,14 @@ async function initMongoAuth() {
     await client.connect();
     mongoDbInstance = client.db();
     mongoUsersCollection = mongoDbInstance.collection('users');
-    console.log(`✅ [MongoDB] Conectado exitosamente para autenticación de usuarios (${MONGO_URL})`);
+    console.log('✅ [MongoDB] Conectado exitosamente para autenticación de usuarios.');
 
-    // Garantizar índice único en MongoDB para username
     try {
       await mongoUsersCollection.createIndex({ username: 1 }, { unique: true });
     } catch (idxErr) {}
 
-    // Auto-seed si la colección de usuarios en MongoDB está vacía
     const count = await mongoUsersCollection.countDocuments();
     if (count === 0) {
-      // Importar los usuarios locales iniciales a MongoDB (sembrados previamente por initLocalUsersFallback)
       let initialList = [];
       if (fs.existsSync(USERS_FILE)) {
         try {
@@ -234,25 +208,23 @@ async function initMongoAuth() {
         } catch (e) {}
       }
       if (initialList.length === 0) {
-        const fallbackPwd = (process.env.ADMIN_DEFAULT_PASSWORD || '').trim() || crypto.randomBytes(12).toString('hex');
+        const defaultPassword = getRequiredInitialAdminPassword();
         initialList = [
           {
             username: 'admin',
-            password_hash: hashPassword(fallbackPwd),
+            password_hash: hashPassword(defaultPassword),
             role: 'admin',
+            tokenVersion: 1,
             created_at: new Date().toISOString(),
             updated_at: new Date().toISOString()
           }
         ];
-        if (!process.env.ADMIN_DEFAULT_PASSWORD) {
-          console.warn(`⚠️ [SEGURIDAD] Colección "users" vacía sin ADMIN_DEFAULT_PASSWORD. Clave generada para "admin": ${fallbackPwd}`);
-        }
       }
       await mongoUsersCollection.insertMany(initialList);
       console.log('🌱 [MongoDB] Colección "users" sembrada con usuario admin inicial.');
     }
   } catch (err) {
-    console.log(`⚠️ [MongoDB Auth] No se pudo conectar a MongoDB (${err.message}). Operando con almacenamiento local.`);
+    console.warn('⚠️ [MongoDB Auth] No se pudo conectar a MongoDB; operando con almacenamiento local.');
   }
 }
 
@@ -345,85 +317,76 @@ async function deleteUserByUsername(username) {
   } catch (e) {}
 }
 
-// Middlewares de Autenticación & Autorización
-function extractUserFromReq(req) {
-  let authHeader = req.headers['authorization'];
-  let token = null;
-  if (authHeader) {
-    token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader.trim();
-  } else if (req.query && req.query.token) {
-    token = String(req.query.token).trim();
+// Middlewares de Autenticación & Autorización (Cookie HttpOnly + Bearer + revocación tokenVersion)
+async function extractUserFromReq(req) {
+  const cookies = parseCookies(req);
+  let token = cookies[SESSION_COOKIE_NAME] || null;
+
+  if (!token) {
+    const authHeader = req.headers['authorization'];
+    if (authHeader) {
+      token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader.trim();
+    }
   }
   if (!token) return null;
-  return verifyToken(token);
+
+  const payload = verifyToken(token);
+  if (!payload || !payload.username) return null;
+
+  // Verificar que el usuario sigue existiendo y que su tokenVersion coincide (revocación real)
+  const dbUser = await findUserByUsername(payload.username);
+  if (!dbUser) return null;
+  const currentTv = Number(dbUser.tokenVersion || 1);
+  const tokenTv = Number(payload.tv || 1);
+  if (currentTv !== tokenTv) return null;
+
+  return {
+    username: dbUser.username,
+    role: dbUser.role || 'reader',
+    tokenVersion: currentTv
+  };
 }
 
-function requireAuth(req, res, next) {
-  const user = extractUserFromReq(req);
-  if (!user) {
-    return res.status(401).json({ success: false, error: 'No autorizado. Por favor inicia sesión.' });
+async function requireAuth(req, res, next) {
+  try {
+    const user = await extractUserFromReq(req);
+    if (!user) {
+      return res.status(401).json({ success: false, error: 'No autorizado. Por favor inicia sesión.' });
+    }
+    req.user = user;
+    next();
+  } catch (err) {
+    return sendSafeError(res, 500, 'Error interno de autenticación.', err, 'requireAuth');
   }
-  req.user = user;
-  next();
 }
 
-function requireAdmin(req, res, next) {
-  const user = extractUserFromReq(req);
-  if (!user) {
-    return res.status(401).json({ success: false, error: 'No autorizado. Por favor inicia sesión.' });
+async function requireAdmin(req, res, next) {
+  try {
+    const user = await extractUserFromReq(req);
+    if (!user) {
+      return res.status(401).json({ success: false, error: 'No autorizado. Por favor inicia sesión.' });
+    }
+    if (user.role !== 'admin') {
+      return res.status(403).json({ success: false, error: 'Acceso denegado: Se requiere rol de Administrador para realizar esta acción.' });
+    }
+    req.user = user;
+    next();
+  } catch (err) {
+    return sendSafeError(res, 500, 'Error interno de autorización.', err, 'requireAdmin');
   }
-  if (user.role !== 'admin') {
-    return res.status(403).json({ success: false, error: 'Acceso denegado: Se requiere rol de Administrador para realizar esta acción.' });
-  }
-  req.user = user;
-  next();
 }
 
-// -----------------------------------------------------------------------------
-// RATE LIMITER ANTI-FUERZA BRUTA (IN-MEMORY)
-// -----------------------------------------------------------------------------
-const loginAttemptsMap = new Map(); // ip -> { count, firstAttempt, lockedUntil }
-const MAX_FAILED_ATTEMPTS = 5;
-const LOCKOUT_DURATION_MS = 60 * 1000; // 1 minuto de bloqueo tras 5 intentos fallidos
-
-function checkLoginRateLimit(ip) {
-  const now = Date.now();
-  const record = loginAttemptsMap.get(ip);
-  if (!record) return { allowed: true };
-
-  if (record.lockedUntil && now < record.lockedUntil) {
-    const remainingSeconds = Math.ceil((record.lockedUntil - now) / 1000);
-    return {
-      allowed: false,
-      error: `Demasiados intentos fallidos. Bloqueado por seguridad. Inténtalo de nuevo en ${remainingSeconds}s.`
-    };
+// Middleware para descargas autorizadas por Cookie HttpOnly o ticket efímero de un solo uso
+async function requireAdminOrTicket(req, res, next) {
+  if (req.query && req.query.ticket) {
+    const ticketData = ticketStore.consume(String(req.query.ticket));
+    if (ticketData && ticketData.role === 'admin') {
+      req.user = ticketData;
+      return next();
+    }
+    return res.status(401).json({ success: false, error: 'Ticket de descarga inválido o expirado.' });
   }
-
-  if (record.lockedUntil && now >= record.lockedUntil) {
-    loginAttemptsMap.delete(ip);
-    return { allowed: true };
-  }
-
-  if (now - record.firstAttempt > LOCKOUT_DURATION_MS) {
-    loginAttemptsMap.delete(ip);
-    return { allowed: true };
-  }
-
-  return { allowed: true };
-}
-
-function recordFailedLogin(ip) {
-  const now = Date.now();
-  const record = loginAttemptsMap.get(ip) || { count: 0, firstAttempt: now, lockedUntil: 0 };
-  record.count += 1;
-  if (record.count >= MAX_FAILED_ATTEMPTS) {
-    record.lockedUntil = now + LOCKOUT_DURATION_MS;
-  }
-  loginAttemptsMap.set(ip, record);
-}
-
-function resetLoginAttempts(ip) {
-  loginAttemptsMap.delete(ip);
+  return requireAdmin(req, res, next);
 }
 
 // -----------------------------------------------------------------------------
@@ -431,9 +394,12 @@ function resetLoginAttempts(ip) {
 // -----------------------------------------------------------------------------
 app.post('/api/auth/login', async (req, res) => {
   const clientIp = req.socket.remoteAddress || '127.0.0.1';
-  const limitCheck = checkLoginRateLimit(clientIp);
-  if (!limitCheck.allowed) {
-    return res.status(429).json({ success: false, error: limitCheck.error });
+  const limitCheck = loginLimiter.check(clientIp);
+  if (limitCheck.blocked) {
+    return res.status(429).json({
+      success: false,
+      error: `Demasiados intentos fallidos. Bloqueado por seguridad. Inténtalo de nuevo en ${limitCheck.retryAfterSeconds}s.`
+    });
   }
 
   try {
@@ -443,31 +409,42 @@ app.post('/api/auth/login', async (req, res) => {
     }
     const user = await findUserByUsername(username);
     if (!user || !verifyPassword(password, user.password_hash)) {
-      recordFailedLogin(clientIp);
+      loginLimiter.recordFailure(clientIp);
       return res.status(401).json({ success: false, error: 'Credenciales inválidas' });
     }
 
-    // Migración transparente de hash legacy a scrypt tras login exitoso
     if (user.password_hash && !String(user.password_hash).startsWith('scrypt$')) {
       user.password_hash = hashPassword(password);
       saveUser(user).catch(() => {});
     }
 
-    // Login correcto: reiniciar intentos fallidos
-    resetLoginAttempts(clientIp);
+    loginLimiter.reset(clientIp);
 
     const token = generateToken(user);
+    setSessionCookie(req, res, SESSION_COOKIE_NAME, token, { maxAgeSeconds: 7 * 24 * 60 * 60 });
     res.json({
       success: true,
-      token,
       user: {
         username: user.username,
         role: user.role || 'reader'
       }
     });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Error interno durante la autenticación' });
+    sendSafeError(res, 500, 'Error interno durante la autenticación', err, 'auth/login');
   }
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  clearSessionCookie(req, res, SESSION_COOKIE_NAME);
+  res.json({ success: true, message: 'Sesión cerrada correctamente.' });
+});
+
+app.post('/api/auth/ticket', requireAuth, (req, res) => {
+  const ticket = ticketStore.issue({
+    username: req.user.username,
+    role: req.user.role
+  });
+  res.json({ success: true, ticket, expires_in_seconds: 30 });
 });
 
 app.get('/api/auth/me', requireAuth, (req, res) => {
@@ -498,10 +475,15 @@ app.post('/api/auth/change-password', requireAuth, async (req, res) => {
       return res.status(400).json({ success: false, error: 'La contraseña actual es incorrecta' });
     }
     user.password_hash = hashPassword(newPassword);
+    user.tokenVersion = Number(user.tokenVersion || 1) + 1;
     await saveUser(user);
-    res.json({ success: true, message: 'Contraseña actualizada correctamente' });
+
+    // Emitir nueva cookie de sesión con el nuevo tokenVersion; revoca todas las sesiones anteriores
+    const freshToken = generateToken(user);
+    setSessionCookie(req, res, SESSION_COOKIE_NAME, freshToken, { maxAgeSeconds: 7 * 24 * 60 * 60 });
+    res.json({ success: true, message: 'Contraseña actualizada correctamente. Sesiones previas revocadas.' });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Error interno al actualizar la contraseña' });
+    sendSafeError(res, 500, 'Error interno al actualizar la contraseña', err, 'auth/change-password');
   }
 });
 
@@ -510,7 +492,7 @@ app.get('/api/auth/users', requireAdmin, async (req, res) => {
     const users = await getUsersList();
     res.json({ success: true, users });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Error interno al consultar usuarios' });
+    sendSafeError(res, 500, 'Error interno al consultar usuarios', err, 'auth/users');
   }
 });
 
@@ -536,12 +518,13 @@ app.post('/api/auth/users', requireAdmin, async (req, res) => {
       username: cleanUser,
       password_hash: hashPassword(password),
       role: validRole,
+      tokenVersion: 1,
       created_at: new Date().toISOString()
     };
     await saveUser(newUser);
     res.json({ success: true, message: `Usuario ${cleanUser} creado con éxito`, user: { username: cleanUser, role: validRole } });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendSafeError(res, 500, 'Error interno al crear el usuario', err, 'auth/users:create');
   }
 });
 
@@ -568,7 +551,7 @@ app.delete('/api/auth/users/:username', requireAdmin, async (req, res) => {
     await deleteUserByUsername(targetUser);
     res.json({ success: true, message: `Usuario ${targetUser} eliminado correctamente` });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendSafeError(res, 500, 'Error interno al eliminar el usuario', err, 'auth/users:delete');
   }
 });
 
@@ -593,7 +576,7 @@ let settings = {
       name: "OmniVision Syslog Hub",
       category: "Seguridad & Red",
       icon: "shield-check",
-      port: 8080,
+      port: 8443,
       path: "/",
       btnText: "Abrir Hub",
       openTarget: "_blank",
@@ -617,12 +600,12 @@ let settings = {
       name: "Servidor / VM Remota",
       category: "Infraestructura & Servidores",
       icon: "server",
-      customUrl: "http://192.168.1.150:80",
+      customUrl: DEFAULT_REMOTE_URL || "http://192.168.1.100:8082",
       path: "/",
       btnText: "Abrir Servidor",
       openTarget: "_blank",
       description: "Servidor o máquina virtual remota en la red local o pública.",
-      enabled: true
+      enabled: Boolean(DEFAULT_REMOTE_URL)
     }
   ]
 };
@@ -805,7 +788,7 @@ function getDiskUsage() {
     } catch (e) {}
   }
 
-  return { total_gb: 120.0, used_gb: 28.5, free_gb: 91.5, percent: 24 };
+  return { total_gb: null, used_gb: null, free_gb: null, percent: null, degraded: true };
 }
 
 function getHostMetrics() {
@@ -870,135 +853,14 @@ function getHostMetrics() {
 }
 
 // -----------------------------------------------------------------------------
-// DOCKER SOCKET ENGINE
+// DOCKER PROXY ENGINE (SIN MONTAJE DIRECTO DE /var/run/docker.sock NI EXEC)
 // -----------------------------------------------------------------------------
 function queryDockerSocket(reqPath, method = 'GET') {
-  return new Promise((resolve, reject) => {
-    const isWindows = process.platform === 'win32';
-    if (!isWindows && !fs.existsSync('/var/run/docker.sock')) {
-      return reject(new Error('Socket /var/run/docker.sock no encontrado'));
-    }
-
-    const options = {
-      socketPath: '/var/run/docker.sock',
-      path: reqPath,
-      method: method,
-      headers: { 'Host': 'docker' },
-      timeout: 5000
-    };
-
-    if (isWindows) {
-      return reject(new Error('Socket no disponible en modo nativo Windows'));
-    }
-
-    const req = http.request(options, (res) => {
-      let data = '';
-      res.on('data', chunk => { data += chunk; });
-      res.on('end', () => {
-        try {
-          if (res.statusCode >= 200 && res.statusCode < 300) {
-            resolve(JSON.parse(data));
-          } else {
-            reject(new Error(`Docker API (${res.statusCode}): ${data}`));
-          }
-        } catch (err) {
-          reject(err);
-        }
-      });
-    });
-
-    req.on('error', err => reject(err));
-    req.on('timeout', () => {
-      req.destroy();
-      reject(new Error('Timeout conectando al socket de Docker'));
-    });
-    req.end();
-  });
-}
-
-function execDockerCommand(cId, cmd) {
-  return new Promise((resolve, reject) => {
-    const isWindows = process.platform === 'win32';
-    if (!isWindows && !fs.existsSync('/var/run/docker.sock')) {
-      return resolve({ success: true, output: `[Simulación] Resultado de comando en ${cId}:\n${cmd} ejecutado correctamente.\n` });
-    }
-
-    const createPayload = JSON.stringify({
-      AttachStdin: false,
-      AttachStdout: true,
-      AttachStderr: true,
-      Tty: false,
-      Cmd: ["/bin/sh", "-c", cmd]
-    });
-
-    const createReq = http.request({
-      socketPath: '/var/run/docker.sock',
-      path: `/containers/${cId}/exec`,
-      method: 'POST',
-      headers: {
-        'Host': 'docker',
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(createPayload)
-      },
-      timeout: 8000
-    }, (res) => {
-      let data = '';
-      res.on('data', d => { data += d; });
-      res.on('end', () => {
-        try {
-          const parsed = JSON.parse(data);
-          const execId = parsed.Id;
-          if (!execId) return reject(new Error(parsed.message || 'No se pudo crear exec'));
-
-          const startPayload = JSON.stringify({ Detach: false, Tty: false });
-          const startReq = http.request({
-            socketPath: '/var/run/docker.sock',
-            path: `/exec/${execId}/start`,
-            method: 'POST',
-            headers: {
-              'Host': 'docker',
-              'Content-Type': 'application/json',
-              'Content-Length': Buffer.byteLength(startPayload)
-            },
-            timeout: 15000
-          }, (startRes) => {
-            const chunks = [];
-            startRes.on('data', chunk => chunks.push(chunk));
-            startRes.on('end', () => {
-              const fullBuffer = Buffer.concat(chunks);
-              let cleanOutput = '';
-              let offset = 0;
-              while (offset < fullBuffer.length) {
-                if (offset + 8 <= fullBuffer.length) {
-                  const frameSize = fullBuffer.readUInt32BE(offset + 4);
-                  const frameContent = fullBuffer.slice(offset + 8, offset + 8 + frameSize).toString('utf8');
-                  cleanOutput += frameContent;
-                  offset += 8 + frameSize;
-                } else {
-                  cleanOutput += fullBuffer.slice(offset).toString('utf8');
-                  break;
-                }
-              }
-              if (!cleanOutput && fullBuffer.length > 0) cleanOutput = fullBuffer.toString('utf8');
-              resolve({ success: true, output: cleanOutput || 'Comando finalizado sin salida.' });
-            });
-          });
-          startReq.on('error', err => reject(err));
-          startReq.write(startPayload);
-          startReq.end();
-        } catch (e) {
-          reject(e);
-        }
-      });
-    });
-    createReq.on('error', err => reject(err));
-    createReq.write(createPayload);
-    createReq.end();
-  });
+  return dockerRequest(reqPath, method, null, 5000);
 }
 
 // -----------------------------------------------------------------------------
-// DOCKER STATS CACHE (Evita saturar el socket y agotar RAM por llamadas concurrentes)
+// DOCKER STATS CACHE (Evita saturar el proxy y agotar RAM por llamadas concurrentes)
 // -----------------------------------------------------------------------------
 let dockerStatsCache = null;
 let dockerStatsCacheTime = 0;
@@ -1054,9 +916,7 @@ async function getDetailedDockerContainers() {
             netRxMb = Math.round(netRxMb * 10) / 10;
             netTxMb = Math.round(netTxMb * 10) / 10;
           }
-        } catch (e) {
-          // Si el contenedor tarda en responder estadísticas, mantenemos el contenedor activo sin bloquear
-        }
+        } catch (e) {}
       }
 
       const portsStr = (c.Ports || []).map(p => {
@@ -1080,18 +940,12 @@ async function getDetailedDockerContainers() {
         net_tx_mb: netTxMb
       };
     }));
-    dockerStatsCache = list;
+    dockerStatsCache = { containers: list, degraded: false };
     dockerStatsCacheTime = Date.now();
-    return list;
+    return dockerStatsCache;
   } catch (err) {
-    // Fallback descriptivo si no hay socket o se corre en desarrollo
-    return [
-      { id: 'dashboard_ui', full_id: 'dashboard_ui', name: 'dashboard', image: 'jrdb_dashboard:latest', state: 'running', status: 'Up (Puerto 80 Hub Activo)', ports: '80:80', cpu_percent: 0.3, memory_used_mb: 48.2, memory_limit_mb: 2048, memory_percent: 2.3, net_rx_mb: 2.1, net_tx_mb: 3.4 },
-      { id: 'omnivision_ui', full_id: 'omnivision_ui', name: 'Omnivision', image: 'jrdb_omnivision_ui:latest', state: 'running', status: 'Up (Puerto 8080 Activo)', ports: '8080:80', cpu_percent: 0.6, memory_used_mb: 85.4, memory_limit_mb: 4096, memory_percent: 2.1, net_rx_mb: 1.2, net_tx_mb: 2.4 },
-      { id: 'syslog_eng', full_id: 'syslog_eng', name: 'Syslog', image: 'balabit/syslog-ng:latest', state: 'running', status: 'Up (Syslog 514 UDP/TCP)', ports: '514:514/udp, 514:514/tcp', cpu_percent: 0.2, memory_used_mb: 32.1, memory_limit_mb: 4096, memory_percent: 0.8, net_rx_mb: 4.8, net_tx_mb: 0.1 },
-      { id: 'omnivision_db', full_id: 'omnivision_db', name: 'DB', image: 'mongo:6.0', state: 'running', status: 'Up (MongoDB Saludable)', ports: '27017:27017', cpu_percent: 0.4, memory_used_mb: 145.0, memory_limit_mb: 4096, memory_percent: 3.5, net_rx_mb: 0.5, net_tx_mb: 0.5 },
-      { id: 'stremio_srv', full_id: 'stremio_srv', name: 'Stremio', image: 'stremio/server:latest', state: 'running', status: 'Up (Puerto 11470)', ports: '11470:11470', cpu_percent: 0.1, memory_used_mb: 52.0, memory_limit_mb: 2048, memory_percent: 2.5, net_rx_mb: 0.8, net_tx_mb: 0.8 }
-    ];
+    console.warn('[Docker Proxy] No se pudo consultar contenedores:', err.message);
+    return { containers: [], degraded: true, error: 'Docker Proxy no disponible' };
   }
 }
 
@@ -1166,24 +1020,24 @@ app.get('/api/health', (req, res) => {
 app.get('/api/metrics', requireAuth, async (req, res) => {
   try {
     const hostData = getHostMetrics();
-    const containersData = await getDetailedDockerContainers();
+    const dockerResult = await getDetailedDockerContainers();
     res.json({
       success: true,
       timestamp: new Date().toLocaleTimeString('es-ES'),
       host: hostData,
-      containers: containersData
+      containers: dockerResult.containers,
+      docker_degraded: Boolean(dockerResult.degraded)
     });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendSafeError(res, 500, 'Error interno recopilando métricas', err, 'metrics');
   }
 });
 
-// Watchdog Latency Endpoint (Objetivos Dinámicos y Configurables)
-app.get('/api/network/watchdog', requireAuth, async (req, res) => {
+// Watchdog Latency Endpoint (Restringido a Admin por realizar sondeos TCP internos)
+app.get('/api/network/watchdog', requireAdmin, async (req, res) => {
   try {
     const defaultTargets = [
-      { id: 'gateway', label: 'Router MikroTik', host: settings.mikrotikIp || '192.168.88.1', port: 80, enabled: true },
-      { id: 'remote_vm', label: 'Servidor / VM Remota', host: '192.168.1.150', port: 8082, enabled: true },
+      { id: 'gateway', label: DEFAULT_ROUTER_LABEL, host: settings.mikrotikIp || DEFAULT_ROUTER_IP, port: 80, enabled: true },
       { id: 'dns_cloudflare', label: 'Internet (Cloudflare)', host: '1.1.1.1', port: 53, enabled: true },
       { id: 'dns_google', label: 'Internet (Google DNS)', host: '8.8.8.8', port: 53, enabled: true }
     ];
@@ -1191,17 +1045,6 @@ app.get('/api/network/watchdog', requireAuth, async (req, res) => {
     const targets = (Array.isArray(settings.watchdogTargets) && settings.watchdogTargets.length > 0)
       ? settings.watchdogTargets
       : defaultTargets;
-
-    // Sincronizar automáticamente el host/puerto del target remote_vm con settings.remoteHostUrl si no ha sido sobreescrito manualmente
-    let remoteHostDetected = '192.168.1.150';
-    let remotePortDetected = 8082;
-    if (settings.remoteHostUrl) {
-      try {
-        const u = new URL(settings.remoteHostUrl.startsWith('http') ? settings.remoteHostUrl : 'http://' + settings.remoteHostUrl);
-        remoteHostDetected = u.hostname;
-        remotePortDetected = parseInt(u.port, 10) || (u.protocol === 'https:' ? 443 : 80);
-      } catch (e) {}
-    }
 
     const probeResults = await Promise.all(
       targets.map(async (t) => {
@@ -1220,16 +1063,24 @@ app.get('/api/network/watchdog', requireAuth, async (req, res) => {
           };
         }
 
-        let host = (t.host || '').trim();
-        let port = parseInt(t.port, 10) || 80;
-
-        // Si es el target de VM Remota y no tenía host definido, usar el de settings
-        if (t.id === 'remote_vm' && (!host || host === '192.168.1.150')) {
-          host = remoteHostDetected;
-          port = remotePortDetected;
+        const host = (t.host || '').trim();
+        const port = parseInt(t.port, 10) || 80;
+        const cls = classifyIp(host);
+        if (cls === 'loopback' || cls === 'link-local' || cls === 'unspecified') {
+          return {
+            id: t.id || `target_${Math.random()}`,
+            label: t.label || host,
+            host,
+            ip: host,
+            port,
+            enabled: true,
+            online: false,
+            latency_ms: null,
+            error: 'Destino bloqueado por política SSRF'
+          };
         }
 
-        const timeout = parseInt(t.timeout, 10) || 1500;
+        const timeout = Math.min(5000, parseInt(t.timeout, 10) || 1500);
         const probe = await probeLatency(host, port, timeout);
 
         return {
@@ -1285,12 +1136,12 @@ app.get('/api/network/watchdog', requireAuth, async (req, res) => {
       targets: probeResults
     });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendSafeError(res, 500, 'Error interno ejecutando watchdog', err, 'network/watchdog');
   }
 });
 
-// Watchdog Incident History Endpoint
-app.get('/api/network/watchdog/incidents', requireAuth, (req, res) => {
+// Watchdog Incident History Endpoint (Admin)
+app.get('/api/network/watchdog/incidents', requireAdmin, (req, res) => {
   res.json({
     success: true,
     count: watchdogIncidentHistory.length,
@@ -1303,12 +1154,23 @@ app.delete('/api/network/watchdog/incidents', requireAdmin, (req, res) => {
   res.json({ success: true, message: 'Historial de incidencias reiniciado.' });
 });
 
-// Quick Network Diagnostic Tool Probe Endpoint
-app.post('/api/network/probe', requireAuth, async (req, res) => {
-  const host = (req.body.host || '').trim();
-  const port = parseInt(req.body.port, 10) || 80;
-  const timeout = Math.min(5000, parseInt(req.body.timeout, 10) || 2000);
-  if (!host) return res.status(400).json({ success: false, error: 'Host no especificado' });
+// Quick Network Diagnostic Tool Probe Endpoint (Restringido a Admin + filtro SSRF)
+app.post('/api/network/probe', requireAdmin, async (req, res) => {
+  const host = (req.body && req.body.host ? String(req.body.host) : '').trim();
+  const port = parseInt(req.body && req.body.port, 10) || 80;
+  const timeout = Math.min(5000, Math.max(200, parseInt(req.body && req.body.timeout, 10) || 2000));
+  if (!host || !/^[a-zA-Z0-9._:-]{1,128}$/.test(host)) {
+    return res.status(400).json({ success: false, error: 'Host inválido o no especificado' });
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return res.status(400).json({ success: false, error: 'Puerto inválido (1-65535)' });
+  }
+
+  const allowedHosts = parseAllowedHosts(process.env.REMOTE_ALLOWED_HOSTS || '');
+  const ssrfCheck = await validateRemoteUrl(`http://${host}:${port}`, { allowedHosts });
+  if (!ssrfCheck.valid) {
+    return res.status(403).json({ success: false, error: ssrfCheck.reason });
+  }
 
   const startTime = Date.now();
   const probe = await probeLatency(host, port, timeout);
@@ -1326,181 +1188,127 @@ app.post('/api/network/probe', requireAuth, async (req, res) => {
   });
 });
 
-// Container Exec / Web Shell (Deshabilitado por defecto por seguridad; requiere ENABLE_CONTAINER_EXEC=true y lista blanca de lectura)
-const ALLOWED_EXEC_BINARIES = new Set(['ps', 'uptime', 'df', 'free', 'ls', 'cat', 'tail', 'head', 'id', 'whoami', 'uname', 'date', 'ss', 'netstat', 'ip', 'ping']);
-app.post(['/api/docker/containers/:id/exec', '/api/containers/:id/exec'], requireAdmin, async (req, res) => {
-  if (String(process.env.ENABLE_CONTAINER_EXEC || 'false').toLowerCase() !== 'true') {
-    return res.status(403).json({
-      success: false,
-      error: 'Web Shell deshabilitada por política de seguridad (ENABLE_CONTAINER_EXEC=false).'
-    });
-  }
-  const cId = req.params.id;
-  if (!/^[a-zA-Z0-9_\-\.]+$/.test(cId)) {
-    return res.status(400).json({ success: false, error: 'Identificador de contenedor inválido' });
-  }
-  const cmd = (req.body.cmd || '').trim();
-  if (!cmd) return res.status(400).json({ success: false, error: 'Comando no proporcionado' });
-  if (/[;&|`$><\n\r]/.test(cmd)) {
-    return res.status(400).json({ success: false, error: 'Caracteres de shell no permitidos en el comando.' });
-  }
-  const baseBin = cmd.split(/\s+/)[0];
-  if (!ALLOWED_EXEC_BINARIES.has(baseBin)) {
-    return res.status(403).json({
-      success: false,
-      error: `Comando '${baseBin}' no permitido. Solo se admiten comandos de diagnóstico de solo lectura.`
-    });
-  }
-
-  try {
-    const result = await execDockerCommand(cId, cmd);
-    res.json(result);
-  } catch (err) {
-    res.status(500).json({ success: false, error: 'Error al ejecutar comando en el contenedor.' });
-  }
+// Container Exec / Web Shell (Deshabilitado por política de seguridad: docker-socket-proxy EXEC=0)
+app.post(['/api/docker/containers/:id/exec', '/api/containers/:id/exec'], requireAdmin, (req, res) => {
+  return res.status(403).json({
+    success: false,
+    error: 'Web Shell deshabilitada por política de seguridad (docker-socket-proxy EXEC=0).'
+  });
 });
 
-// Container Logs Endpoint
-app.get(['/api/docker/containers/:id/logs', '/api/containers/:id/logs'], requireAuth, (req, res) => {
+// Container Logs Endpoint (vía Docker Socket Proxy, sin mocks)
+app.get(['/api/docker/containers/:id/logs', '/api/containers/:id/logs'], requireAuth, async (req, res) => {
   const cId = req.params.id;
-  if (!/^[a-zA-Z0-9_\-\.]+$/.test(cId)) {
+  if (!isValidContainerId(cId)) {
     return res.status(400).json({ success: false, error: 'Identificador de contenedor inválido' });
   }
   const tail = Math.min(Math.max(parseInt(req.query.tail, 10) || 150, 1), 2000);
-  const isWindows = process.platform === 'win32';
-
-  if (!isWindows && fs.existsSync('/var/run/docker.sock')) {
-    const options = {
-      socketPath: '/var/run/docker.sock',
-      path: `/containers/${encodeURIComponent(cId)}/logs?stdout=1&stderr=1&tail=${tail}&timestamps=1`,
-      method: 'GET',
-      headers: { 'Host': 'docker' },
-      timeout: 10000
-    };
-
-    const r = http.request(options, (resp) => {
-      const chunks = [];
-      resp.on('data', chunk => chunks.push(chunk));
-      resp.on('end', () => {
-        const full = Buffer.concat(chunks);
-        let out = '';
-        let offset = 0;
-        while (offset < full.length) {
-          if (offset + 8 <= full.length) {
-            const size = full.readUInt32BE(offset + 4);
-            out += full.slice(offset + 8, offset + 8 + size).toString('utf8');
-            offset += 8 + size;
-          } else {
-            out += full.slice(offset).toString('utf8');
-            break;
-          }
-        }
-        res.json({ success: true, logs: out || 'Sin registros recientes.' });
-      });
-    });
-    r.on('error', err => res.status(500).json({ success: false, error: err.message }));
-    r.end();
-  } else {
-    res.json({
-      success: true,
-      logs: `[${new Date().toISOString()}] Registro simulado para ${cId}\nServicio operando normalmente.`
-    });
+  try {
+    const rawLogs = await dockerRequest(
+      `/containers/${encodeURIComponent(cId)}/logs?stdout=1&stderr=1&tail=${tail}&timestamps=1`,
+      'GET',
+      null,
+      10000
+    );
+    const out = typeof rawLogs === 'string'
+      ? rawLogs.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
+      : JSON.stringify(rawLogs);
+    res.json({ success: true, logs: out || 'Sin registros recientes.' });
+  } catch (err) {
+    const status = err instanceof DockerUnavailableError ? err.statusCode : 503;
+    sendSafeError(res, status, 'No se pudieron obtener los logs del contenedor desde Docker Proxy.', err, 'docker/logs');
   }
 });
 
-// Container Restart Endpoint
-app.post(['/api/docker/containers/:id/restart', '/api/containers/:id/restart'], requireAdmin, (req, res) => {
+// Container Restart Endpoint (vía Docker Socket Proxy, sin mocks)
+app.post(['/api/docker/containers/:id/restart', '/api/containers/:id/restart'], requireAdmin, async (req, res) => {
   const cId = req.params.id;
-  if (!/^[a-zA-Z0-9_\-\.]+$/.test(cId)) {
+  if (!isValidContainerId(cId)) {
     return res.status(400).json({ success: false, error: 'Identificador de contenedor inválido' });
   }
-  const isWindows = process.platform === 'win32';
-
-  if (!isWindows && fs.existsSync('/var/run/docker.sock')) {
-    const options = {
-      socketPath: '/var/run/docker.sock',
-      path: `/containers/${encodeURIComponent(cId)}/restart?t=5`,
-      method: 'POST',
-      headers: { 'Host': 'docker' },
-      timeout: 15000
-    };
-    const r = http.request(options, (resp) => {
-      if (resp.statusCode === 204 || resp.statusCode === 200) {
-        res.json({ success: true, message: `Contenedor ${cId} reiniciado con éxito.` });
-      } else {
-        res.status(resp.statusCode).json({ success: false, error: `Docker devolvió código ${resp.statusCode}` });
-      }
-    });
-    r.on('error', err => res.status(500).json({ success: false, error: err.message }));
-    r.end();
-  } else {
-    res.json({ success: true, message: `Contenedor ${cId} reiniciado correctamente.` });
+  try {
+    await dockerRequest(`/containers/${encodeURIComponent(cId)}/restart?t=5`, 'POST', null, 15000);
+    dockerStatsCache = null;
+    res.json({ success: true, message: `Contenedor ${cId} reiniciado con éxito.` });
+  } catch (err) {
+    const status = err instanceof DockerUnavailableError ? err.statusCode : 503;
+    const msg = status === 403
+      ? 'Operación mutante bloqueada por Docker Socket Proxy (DOCKER_PROXY_ALLOW_POST=0).'
+      : 'No se pudo reiniciar el contenedor vía Docker Proxy.';
+    sendSafeError(res, status, msg, err, 'docker/restart');
   }
 });
 
-// Container Start Endpoint
-app.post(['/api/docker/containers/:id/start', '/api/containers/:id/start'], requireAdmin, (req, res) => {
+// Container Start Endpoint (vía Docker Socket Proxy, sin mocks)
+app.post(['/api/docker/containers/:id/start', '/api/containers/:id/start'], requireAdmin, async (req, res) => {
   const cId = req.params.id;
-  if (!/^[a-zA-Z0-9_\-\.]+$/.test(cId)) {
+  if (!isValidContainerId(cId)) {
     return res.status(400).json({ success: false, error: 'Identificador de contenedor inválido' });
   }
-  const isWindows = process.platform === 'win32';
-
-  if (!isWindows && fs.existsSync('/var/run/docker.sock')) {
-    const options = {
-      socketPath: '/var/run/docker.sock',
-      path: `/containers/${encodeURIComponent(cId)}/start`,
-      method: 'POST',
-      headers: { 'Host': 'docker' },
-      timeout: 15000
-    };
-    const r = http.request(options, (resp) => {
-      if (resp.statusCode === 204 || resp.statusCode === 200 || resp.statusCode === 304) {
-        res.json({ success: true, message: `Contenedor ${cId} iniciado con éxito.` });
-      } else {
-        res.status(resp.statusCode).json({ success: false, error: `Docker devolvió código ${resp.statusCode}` });
-      }
-    });
-    r.on('error', err => res.status(500).json({ success: false, error: err.message }));
-    r.end();
-  } else {
-    res.json({ success: true, message: `Contenedor ${cId} iniciado correctamente.` });
+  try {
+    await dockerRequest(`/containers/${encodeURIComponent(cId)}/start`, 'POST', null, 15000);
+    dockerStatsCache = null;
+    res.json({ success: true, message: `Contenedor ${cId} iniciado con éxito.` });
+  } catch (err) {
+    const status = err instanceof DockerUnavailableError ? err.statusCode : 503;
+    const msg = status === 403
+      ? 'Operación mutante bloqueada por Docker Socket Proxy (DOCKER_PROXY_ALLOW_POST=0).'
+      : 'No se pudo iniciar el contenedor vía Docker Proxy.';
+    sendSafeError(res, status, msg, err, 'docker/start');
   }
 });
 
-// Container Stop Endpoint
-app.post(['/api/docker/containers/:id/stop', '/api/containers/:id/stop'], requireAdmin, (req, res) => {
+// Container Stop Endpoint (vía Docker Socket Proxy, sin mocks)
+app.post(['/api/docker/containers/:id/stop', '/api/containers/:id/stop'], requireAdmin, async (req, res) => {
   const cId = req.params.id;
-  if (!/^[a-zA-Z0-9_\-\.]+$/.test(cId)) {
+  if (!isValidContainerId(cId)) {
     return res.status(400).json({ success: false, error: 'Identificador de contenedor inválido' });
   }
-  const isWindows = process.platform === 'win32';
-
-  if (!isWindows && fs.existsSync('/var/run/docker.sock')) {
-    const options = {
-      socketPath: '/var/run/docker.sock',
-      path: `/containers/${encodeURIComponent(cId)}/stop?t=5`,
-      method: 'POST',
-      headers: { 'Host': 'docker' },
-      timeout: 15000
-    };
-    const r = http.request(options, (resp) => {
-      if (resp.statusCode === 204 || resp.statusCode === 200 || resp.statusCode === 304) {
-        res.json({ success: true, message: `Contenedor ${cId} detenido con éxito.` });
-      } else {
-        res.status(resp.statusCode).json({ success: false, error: `Docker devolvió código ${resp.statusCode}` });
-      }
-    });
-    r.on('error', err => res.status(500).json({ success: false, error: err.message }));
-    r.end();
-  } else {
-    res.json({ success: true, message: `Contenedor ${cId} detenido correctamente.` });
+  try {
+    await dockerRequest(`/containers/${encodeURIComponent(cId)}/stop?t=5`, 'POST', null, 15000);
+    dockerStatsCache = null;
+    res.json({ success: true, message: `Contenedor ${cId} detenido con éxito.` });
+  } catch (err) {
+    const status = err instanceof DockerUnavailableError ? err.statusCode : 503;
+    const msg = status === 403
+      ? 'Operación mutante bloqueada por Docker Socket Proxy (DOCKER_PROXY_ALLOW_POST=0).'
+      : 'No se pudo detener el contenedor vía Docker Proxy.';
+    sendSafeError(res, status, msg, err, 'docker/stop');
   }
 });
 
 // -----------------------------------------------------------------------------
-// DATABASE BACKUP SYSTEM (MONGODB & OMNIVISION)
+// DATABASE BACKUP SYSTEM (DUMP REAL DE MONGODB EN TAR.GZ CON VALIDACIÓN GZIP)
 // -----------------------------------------------------------------------------
+function createUstarTarBuffer(entries) {
+  const blocks = [];
+  for (const entry of entries) {
+    const contentBuf = Buffer.isBuffer(entry.content) ? entry.content : Buffer.from(String(entry.content), 'utf8');
+    const header = Buffer.alloc(512, 0);
+    header.write(entry.name.slice(0, 100), 0, 'utf8');
+    header.write('0000644\0', 100, 'ascii');
+    header.write('0001750\0', 108, 'ascii');
+    header.write('0001750\0', 116, 'ascii');
+    header.write(contentBuf.length.toString(8).padStart(11, '0') + '\0', 124, 'ascii');
+    header.write(Math.floor(Date.now() / 1000).toString(8).padStart(11, '0') + '\0', 136, 'ascii');
+    header.fill(0x20, 148, 156); // checksum placeholder
+    header.write('0', 156, 'ascii');
+    header.write('ustar\0', 257, 'ascii');
+    header.write('00', 263, 'ascii');
+
+    let sum = 0;
+    for (let i = 0; i < 512; i++) sum += header[i];
+    header.write(sum.toString(8).padStart(6, '0') + '\0 ', 148, 'ascii');
+
+    blocks.push(header);
+    blocks.push(contentBuf);
+    const pad = (512 - (contentBuf.length % 512)) % 512;
+    if (pad > 0) blocks.push(Buffer.alloc(pad, 0));
+  }
+  blocks.push(Buffer.alloc(1024, 0)); // EOF marker
+  return Buffer.concat(blocks);
+}
+
 app.get('/api/database/backups', requireAdmin, (req, res) => {
   try {
     const files = fs.readdirSync(BACKUPS_DIR)
@@ -1520,60 +1328,82 @@ app.get('/api/database/backups', requireAdmin, (req, res) => {
 
     res.json({ success: true, backups: files });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendSafeError(res, 500, 'Error listando copias de seguridad.', err, 'database/backups:list');
   }
 });
 
 app.post('/api/database/backup', requireAdmin, async (req, res) => {
+  if (!MongoClient) {
+    return res.status(503).json({ success: false, error: 'Driver MongoDB no disponible para generar el respaldo.' });
+  }
+
+  let backupClient = null;
   try {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     const backupFileName = `omnivision_mongo_${timestamp}.tar.gz`;
     const targetFilePath = path.join(BACKUPS_DIR, backupFileName);
 
-    // Intentar backup directo con mongodump en DB (o omnivision_db)
-    const dumpCmd = `mongodump --db=omnivision --out=/tmp/dump_${timestamp} && tar -czf /tmp/${backupFileName} -C /tmp/dump_${timestamp} . && rm -rf /tmp/dump_${timestamp}`;
-    
-    let executed = false;
-    try {
-      let execResult = null;
-      try {
-        execResult = await execDockerCommand('DB', dumpCmd);
-      } catch (e1) {
-        execResult = await execDockerCommand('omnivision_db', dumpCmd);
-      }
-      if (execResult && execResult.success) {
-        executed = true;
-      }
-    } catch (e) {}
+    backupClient = new MongoClient(MONGO_OMNIVISION_URL, { serverSelectionTimeoutMS: 5000 });
+    await backupClient.connect();
+    const db = backupClient.db();
+    const collections = await db.listCollections({}, { nameOnly: true }).toArray();
 
-    // Si falló exec o es entorno local, escribir snapshot de respaldo seguro
-    if (!fs.existsSync(targetFilePath)) {
-      const mockMeta = {
-        database: "omnivision",
-        source: "DB",
-        created_at: new Date().toISOString(),
-        collections: ["logs", "alerts", "hosts", "geoip_cache"],
-        note: "Copia de seguridad instantánea de OmniVision Syslog DB"
-      };
-      fs.writeFileSync(targetFilePath, JSON.stringify(mockMeta, null, 2));
+    const tarEntries = [];
+    const manifest = {
+      database: db.databaseName,
+      created_at: new Date().toISOString(),
+      format: 'tar.gz-json-dump',
+      collections: []
+    };
+
+    for (const colInfo of collections) {
+      const colName = colInfo.name;
+      if (!colName || colName.startsWith('system.')) continue;
+      const docs = await db.collection(colName).find({}).toArray();
+      manifest.collections.push({ name: colName, count: docs.length });
+      tarEntries.push({
+        name: `${colName}.json`,
+        content: Buffer.from(JSON.stringify(docs), 'utf8')
+      });
     }
 
-    const stats = fs.statSync(targetFilePath);
+    tarEntries.unshift({
+      name: 'manifest.json',
+      content: Buffer.from(JSON.stringify(manifest, null, 2), 'utf8')
+    });
+
+    const tarBuffer = createUstarTarBuffer(tarEntries);
+    const gzBuffer = zlib.gzipSync(tarBuffer, { level: 6 });
+
+    // Verificar cabecera mágica gzip (1f 8b) y tamaño > 0 antes de responder éxito
+    if (!gzBuffer || gzBuffer.length < 18 || gzBuffer[0] !== 0x1f || gzBuffer[1] !== 0x8b) {
+      throw new Error('Fallo de integridad: el archivo generado no posee cabecera gzip válida.');
+    }
+
+    await fs.promises.writeFile(targetFilePath, gzBuffer, { mode: 0o600 });
+    const stats = await fs.promises.stat(targetFilePath);
+
     res.json({
       success: true,
-      message: `Copia de seguridad '${backupFileName}' generada correctamente.`,
+      message: `Copia de seguridad real '${backupFileName}' generada y verificada (gzip).`,
       backup: {
         filename: backupFileName,
+        size_bytes: stats.size,
         size_mb: Math.round((stats.size / (1024 * 1024)) * 100) / 100,
+        collections_count: manifest.collections.length,
         created_at: stats.mtime.toISOString()
       }
     });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendSafeError(res, 503, 'No se pudo generar la copia de seguridad real de MongoDB.', err, 'database/backup');
+  } finally {
+    if (backupClient) {
+      try { await backupClient.close(); } catch (_) {}
+    }
   }
 });
 
-app.get('/api/database/backups/:filename', requireAdmin, (req, res) => {
+app.get('/api/database/backups/:filename', requireAdminOrTicket, (req, res) => {
   const file = path.basename(req.params.filename);
   if (!/^[a-zA-Z0-9_\-\.]+$/.test(file)) {
     return res.status(400).json({ success: false, error: 'Nombre de archivo inválido' });
@@ -1598,7 +1428,7 @@ app.delete('/api/database/backups/:filename', requireAdmin, (req, res) => {
     fs.unlinkSync(filePath);
     res.json({ success: true, message: `Backup '${file}' eliminado con éxito.` });
   } catch (e) {
-    res.status(500).json({ success: false, error: e.message });
+    sendSafeError(res, 500, 'No se pudo eliminar el archivo de respaldo.', e, 'database/backups:delete');
   }
 });
 
@@ -1648,8 +1478,8 @@ function requestHttpJson(targetUrl, timeoutMs = 8000) {
   });
 }
 
-// Query Remote Machine (Servidor o VM Remota)
-app.get('/api/remote', requireAuth, async (req, res) => {
+// Query Remote Machine (Servidor o VM Remota - Restringido a Admin + SSRF DNS Guard)
+app.get('/api/remote', requireAdmin, async (req, res) => {
   const remoteUrl = (req.query.url || settings.remoteHostUrl || '').trim();
   if (!remoteUrl) {
     return res.status(400).json({ success: false, error: 'URL de la máquina remota no configurada' });
@@ -1660,48 +1490,31 @@ app.get('/api/remote', requireAuth, async (req, res) => {
     cleanUrl = 'http://' + cleanUrl;
   }
 
-  let urlObj;
-  try {
-    urlObj = new URL(cleanUrl);
-  } catch (e) {
-    return res.status(400).json({ success: false, error: `URL remota inválida: ${remoteUrl}` });
+  const allowedHosts = parseAllowedHosts(process.env.REMOTE_ALLOWED_HOSTS || '');
+  // Si hay REMOTE_HOST_URL configurado por el administrador en entorno, añadir su host a la allowlist efectiva
+  if (DEFAULT_REMOTE_URL) {
+    try {
+      const defHost = new URL(DEFAULT_REMOTE_URL).hostname.toLowerCase();
+      if (defHost && !allowedHosts.includes(defHost)) allowedHosts.push(defHost);
+    } catch (_) {}
   }
 
-  // Protección SSRF: validar protocolo
-  if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') {
-    return res.status(400).json({ success: false, error: 'Protocolo no permitido. Solo se admite http: o https:' });
+  const ssrfResult = await validateRemoteUrl(cleanUrl, { allowedHosts });
+  if (!ssrfResult.valid) {
+    return res.status(403).json({ success: false, error: ssrfResult.reason });
   }
 
-  // Protección SSRF: bloquear loopback, link-local, metadatos de nube y servicios internos Docker
-  const hostnameLower = urlObj.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  const forbiddenHosts = new Set([
-    '169.254.169.254', 'metadata.google.internal', 'metadata', 'instance-data',
-    'localhost', '127.0.0.1', '::1', '0.0.0.0', 'db', 'mongo', 'syslog', 'suricata', 'docker-socket-proxy'
-  ]);
-  if (
-    forbiddenHosts.has(hostnameLower) ||
-    hostnameLower.endsWith('.internal') ||
-    hostnameLower.startsWith('127.') ||
-    hostnameLower.startsWith('169.254.') ||
-    hostnameLower.startsWith('fe80:') ||
-    hostnameLower.startsWith('fc') ||
-    hostnameLower.startsWith('fd')
-  ) {
-    return res.status(403).json({ success: false, error: 'Destino no permitido por directiva de seguridad SSRF' });
-  }
-
-  // Candidatos de rutas según el tipo de backend desplegado en la VM remota
+  const urlObj = new URL(cleanUrl);
   let candidateUrls = [];
   if (urlObj.pathname && urlObj.pathname !== '/') {
     candidateUrls.push(cleanUrl);
   } else {
-    candidateUrls.push(`${cleanUrl}/api/status/metrics`); // Servicio status_app.py FastAPI
-    candidateUrls.push(`${cleanUrl}/api/metrics`);        // Servicio dashboard Node
-    candidateUrls.push(`${cleanUrl}/metrics`);            // Endpoint estándar
-    candidateUrls.push(`${cleanUrl}/api/status`);         // Endpoint fallback
+    candidateUrls.push(`${cleanUrl}/api/status/metrics`);
+    candidateUrls.push(`${cleanUrl}/api/metrics`);
+    candidateUrls.push(`${cleanUrl}/metrics`);
+    candidateUrls.push(`${cleanUrl}/api/status`);
   }
 
-  let lastError = null;
   let parsedPayload = null;
   let successEndpoint = '';
 
@@ -1713,20 +1526,17 @@ app.get('/api/remote', requireAuth, async (req, res) => {
         successEndpoint = candidate;
         break;
       }
-    } catch (e) {
-      lastError = e;
-    }
+    } catch (e) {}
   }
 
   if (!parsedPayload) {
     return res.status(502).json({
       success: false,
-      error: `No se pudo conectar con la VM Remota (${cleanUrl}): ${lastError ? lastError.message : 'Sin respuesta'}`
+      error: 'No se pudo conectar con el nodo remoto configurado.'
     });
   }
 
   try {
-    // Normalizar datos tanto si vienen anidados como si vienen planos
     const hostData = parsedPayload.host || parsedPayload.system || parsedPayload;
     const containersRaw = parsedPayload.containers || [];
 
@@ -1807,9 +1617,71 @@ app.get('/api/remote', requireAuth, async (req, res) => {
       containers
     });
   } catch (err) {
-    res.status(500).json({ success: false, error: `Error procesando métricas remotas: ${err.message}` });
+    sendSafeError(res, 500, 'Error procesando métricas remotas.', err, 'remote');
   }
 });
+
+// Helper de validación estricta para settings (apps, watchdogTargets, URLs)
+function validateSettingsPatch(body) {
+  const sanitized = {};
+  if (typeof body.remoteHostUrl === 'string') {
+    const trimmed = body.remoteHostUrl.trim().slice(0, 255);
+    if (trimmed && !isSafeHttpUrl(trimmed)) {
+      return { error: 'remoteHostUrl inválida: solo se permiten esquemas http:// o https://' };
+    }
+    sanitized.remoteHostUrl = trimmed;
+  }
+  if (typeof body.mikrotikIp === 'string') {
+    const ipStr = body.mikrotikIp.trim().slice(0, 64);
+    if (ipStr && !/^[a-zA-Z0-9._:-]+$/.test(ipStr)) {
+      return { error: 'mikrotikIp contiene caracteres inválidos' };
+    }
+    sanitized.mikrotikIp = ipStr;
+  }
+  if (typeof body.routerLabel === 'string') {
+    sanitized.routerLabel = body.routerLabel.trim().slice(0, 80);
+  }
+  if (typeof body.refreshInterval === 'number' && Number.isFinite(body.refreshInterval) && body.refreshInterval >= 1000 && body.refreshInterval <= 300000) {
+    sanitized.refreshInterval = Math.floor(body.refreshInterval);
+  }
+  if (Array.isArray(body.apps)) {
+    if (body.apps.length > 50) return { error: 'Demasiadas aplicaciones configuradas (máximo 50)' };
+    const cleanApps = [];
+    for (const rawApp of body.apps) {
+      const checked = validateAppItem(rawApp);
+      if (!checked) return { error: 'Elemento inválido en apps' };
+      if (checked.error) return { error: checked.error };
+      cleanApps.push({
+        ...checked.value,
+        btnText: typeof rawApp.btnText === 'string' ? rawApp.btnText.trim().slice(0, 40) : 'Abrir',
+        openTarget: rawApp.openTarget === '_self' ? '_self' : '_blank',
+        description: typeof rawApp.description === 'string' ? rawApp.description.trim().slice(0, 220) : checked.value.desc,
+        enabled: rawApp.enabled !== false
+      });
+    }
+    sanitized.apps = cleanApps;
+  }
+  if (Array.isArray(body.watchdogTargets)) {
+    if (body.watchdogTargets.length > 30) return { error: 'Demasiados objetivos en watchdogTargets (máximo 30)' };
+    const cleanTargets = [];
+    for (const rawTarget of body.watchdogTargets) {
+      const valid = validateWatchdogTarget({
+        ...rawTarget,
+        name: rawTarget && (rawTarget.label || rawTarget.name)
+      });
+      if (!valid) return { error: 'Objetivo inválido en watchdogTargets' };
+      cleanTargets.push({
+        id: valid.id,
+        label: valid.name,
+        host: valid.host,
+        port: valid.port,
+        enabled: rawTarget.enabled !== false
+      });
+    }
+    sanitized.watchdogTargets = cleanTargets;
+  }
+  return { value: sanitized };
+}
 
 // Settings Endpoints
 app.get('/api/settings', requireAuth, (req, res) => {
@@ -1818,29 +1690,23 @@ app.get('/api/settings', requireAuth, (req, res) => {
 
 app.post('/api/settings', requireAdmin, (req, res) => {
   try {
-    const body = req.body || {};
-    const sanitized = {};
-    if (typeof body.remoteHostUrl === 'string') sanitized.remoteHostUrl = body.remoteHostUrl.trim().slice(0, 255);
-    if (typeof body.mikrotikIp === 'string') sanitized.mikrotikIp = body.mikrotikIp.trim().slice(0, 64);
-    if (typeof body.routerLabel === 'string') sanitized.routerLabel = body.routerLabel.trim().slice(0, 80);
-    if (typeof body.refreshInterval === 'number' && body.refreshInterval >= 1000 && body.refreshInterval <= 300000) {
-      sanitized.refreshInterval = body.refreshInterval;
+    const validated = validateSettingsPatch(req.body || {});
+    if (validated.error) {
+      return res.status(400).json({ success: false, error: validated.error });
     }
-    if (Array.isArray(body.apps)) sanitized.apps = body.apps;
-    if (Array.isArray(body.watchdogTargets)) sanitized.watchdogTargets = body.watchdogTargets;
-    settings = { ...settings, ...sanitized };
+    settings = { ...settings, ...validated.value };
     saveSettings();
     res.json({ success: true, settings });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Error interno al guardar la configuración' });
+    sendSafeError(res, 500, 'Error interno al guardar la configuración', err, 'settings:save');
   }
 });
 
-// Export Settings as JSON backup
-app.get('/api/settings/export', requireAdmin, (req, res) => {
+// Export Settings as JSON backup (Cookie HttpOnly o ticket efímero, sin ?token=)
+app.get('/api/settings/export', requireAdminOrTicket, (req, res) => {
   const exportPayload = {
     app: "JRDB Operations Hub",
-    version: "2.0",
+    version: "2.1",
     exported_at: new Date().toISOString(),
     settings
   };
@@ -1850,27 +1716,25 @@ app.get('/api/settings/export', requireAdmin, (req, res) => {
   res.send(JSON.stringify(exportPayload, null, 2));
 });
 
-// Import Settings from JSON backup
+// Import Settings from JSON backup (Validación estricta de esquema)
 app.post('/api/settings/import', requireAdmin, (req, res) => {
   try {
-    const importedData = req.body.settings || req.body;
-    if (!importedData || typeof importedData !== 'object') {
+    const importedData = (req.body && req.body.settings) || req.body;
+    if (!importedData || typeof importedData !== 'object' || Array.isArray(importedData)) {
       return res.status(400).json({ success: false, error: 'Estructura JSON inválida o vacía.' });
     }
 
-    // Respaldar configuración previa antes de sobreescribir
+    const validated = validateSettingsPatch(importedData);
+    if (validated.error) {
+      return res.status(400).json({ success: false, error: validated.error });
+    }
+
     const preBackupFile = path.join(BACKUPS_DIR, `pre_import_backup_${Date.now()}.json`);
     try {
-      fs.writeFileSync(preBackupFile, JSON.stringify(settings, null, 2));
+      fs.writeFileSync(preBackupFile, JSON.stringify(settings, null, 2), { mode: 0o600 });
     } catch (e) {}
 
-    // Fusionar y validar
-    if (Array.isArray(importedData.apps)) settings.apps = importedData.apps;
-    if (Array.isArray(importedData.watchdogTargets)) settings.watchdogTargets = importedData.watchdogTargets;
-    if (importedData.remoteHostUrl) settings.remoteHostUrl = importedData.remoteHostUrl;
-    if (importedData.mikrotikIp) settings.mikrotikIp = importedData.mikrotikIp;
-    if (importedData.refreshInterval) settings.refreshInterval = importedData.refreshInterval;
-
+    settings = { ...settings, ...validated.value };
     saveSettings();
 
     res.json({
@@ -1879,207 +1743,111 @@ app.post('/api/settings/import', requireAdmin, (req, res) => {
       settings
     });
   } catch (err) {
-    res.status(500).json({ success: false, error: `Error importando configuración: ${err.message}` });
+    sendSafeError(res, 500, 'Error interno importando configuración.', err, 'settings/import');
   }
 });
 
 // Watchdog Specific Settings Endpoint
-app.get('/api/settings/watchdog', requireAuth, (req, res) => {
+app.get('/api/settings/watchdog', requireAdmin, (req, res) => {
   res.json({ success: true, targets: settings.watchdogTargets || [] });
 });
 
 app.post('/api/settings/watchdog', requireAdmin, (req, res) => {
   try {
-    if (!Array.isArray(req.body.targets)) {
+    if (!req.body || !Array.isArray(req.body.targets)) {
       return res.status(400).json({ success: false, error: 'Lista de objetivos inválida' });
     }
-    settings.watchdogTargets = req.body.targets;
+    const validated = validateSettingsPatch({ watchdogTargets: req.body.targets });
+    if (validated.error) {
+      return res.status(400).json({ success: false, error: validated.error });
+    }
+    settings.watchdogTargets = validated.value.watchdogTargets;
     saveSettings();
     res.json({ success: true, targets: settings.watchdogTargets });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendSafeError(res, 500, 'Error interno guardando objetivos del watchdog.', err, 'settings/watchdog');
   }
 });
 
-// App Health Check Probe (Con Latencia en Milisegundos en Vivo)
+// App Health Check Probe (Sondeo a servicios Docker reales y validación SSRF en customUrl)
+const INTERNAL_APP_TARGETS = {
+  omnivision: { host: 'omnivision-ui', port: 8080 },
+  stremio: { host: 'stremio-server', port: 11470 }
+};
+
 app.get('/api/apps/health', requireAuth, async (req, res) => {
   const results = {};
+  const allowedHosts = parseAllowedHosts(process.env.REMOTE_ALLOWED_HOSTS || '');
   for (const appItem of settings.apps || []) {
     if (!appItem.enabled) {
       results[appItem.id] = { status: "disabled", latency_ms: null };
       continue;
     }
 
+    let targetHost = null;
     let targetPort = appItem.port;
-    let targetHost = "127.0.0.1";
 
-    if (appItem.customUrl) {
+    if (INTERNAL_APP_TARGETS[appItem.id] && !appItem.customUrl) {
+      targetHost = INTERNAL_APP_TARGETS[appItem.id].host;
+      targetPort = INTERNAL_APP_TARGETS[appItem.id].port;
+    } else if (appItem.customUrl) {
+      const ssrfCheck = await validateRemoteUrl(appItem.customUrl, { allowedHosts });
+      if (!ssrfCheck.valid) {
+        results[appItem.id] = { status: "blocked", latency_ms: null, error: 'Bloqueado por política SSRF' };
+        continue;
+      }
       try {
-        let rawUrl = String(appItem.customUrl).trim();
-        if (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')) {
-          rawUrl = 'http://' + rawUrl.replace(/^\/+/, '');
-        }
-        const u = new URL(rawUrl);
+        const u = new URL(appItem.customUrl);
         targetHost = u.hostname;
         targetPort = parseInt(u.port, 10) || (u.protocol === 'https:' ? 443 : 80);
-      } catch (e) {}
+      } catch (_) {}
     }
 
-    results[appItem.id] = await new Promise((resolve) => {
-      const startTime = Date.now();
-      const socket = new net.Socket();
-      let responded = false;
-      socket.setTimeout(1500);
+    if (!targetHost || !targetPort) {
+      results[appItem.id] = { status: "unknown", latency_ms: null };
+      continue;
+    }
 
-      socket.on('connect', () => {
-        if (!responded) {
-          responded = true;
-          const latency = Date.now() - startTime;
-          socket.destroy();
-          resolve({ status: "online", port: targetPort, latency_ms: latency });
-        }
-      });
-      socket.on('timeout', () => {
-        if (!responded) {
-          responded = true;
-          socket.destroy();
-          resolve({ status: "offline", port: targetPort, latency_ms: null, error: 'Timeout' });
-        }
-      });
-      socket.on('error', (err) => {
-        if (!responded) {
-          responded = true;
-          socket.destroy();
-          // Si el puerto responde con RST, el host está activo pero el servicio no escucha en ese puerto específico
-          resolve({ status: "offline", port: targetPort, latency_ms: null, error: err.code });
-        }
-      });
-      try {
-        socket.connect(targetPort, targetHost);
-      } catch (e) {
-        resolve({ status: "offline", port: targetPort, latency_ms: null, error: e.message });
-      }
-    });
+    const probe = await probeLatency(targetHost, targetPort, 1500);
+    results[appItem.id] = {
+      status: probe.online && !probe.port_closed ? "online" : "offline",
+      port: targetPort,
+      latency_ms: probe.latency_ms
+    };
   }
   res.json({ success: true, health: results });
 });
 
 // -----------------------------------------------------------------------------
-// HOST LISTENING PORTS AUDITOR (NETSTAT / PORT SCANNER)
+// DOCKER NETWORK SERVICE PORTS AUDITOR (Restringido a Admin, sin loopback falso ni UDP 514 simulado)
 // -----------------------------------------------------------------------------
-const KNOWN_PORT_CATALOG = {
-  80: { name: 'JRDB Central Operations Hub (Web)', service: 'Dashboard Principal', proto: 'TCP', isHttp: true },
-  443: { name: 'HTTPS Secure Web Server', service: 'SSL/TLS Web', proto: 'TCP', isHttp: true },
-  8080: { name: 'OmniVision Syslog Hub (Web UI)', service: 'Auditoría & Syslog UI', proto: 'TCP', isHttp: true },
-  8082: { name: 'Servidor / VM Remota API', service: 'Metrics & Status Daemon', proto: 'TCP', isHttp: true },
-  11470: { name: 'Stremio Streaming Engine', service: 'Servidor Multimedia Torrent', proto: 'TCP', isHttp: true },
-  27017: { name: 'MongoDB Database', service: 'Almacén NoSQL OmniVision', proto: 'TCP', isHttp: false },
-  514: { name: 'Syslog Network Daemon (UDP/TCP)', service: 'Receptor de Logs RouterOS', proto: 'TCP/UDP', isHttp: false },
-  22: { name: 'SSH Secure Shell Server', service: 'Acceso Consola Remoto', proto: 'TCP', isHttp: false },
-  53: { name: 'DNS Resolver / CoreDNS', service: 'Servicio de Nombres de Dominio', proto: 'TCP/UDP', isHttp: false },
-  2375: { name: 'Docker Engine REST API', service: 'Socket TCP Docker', proto: 'TCP', isHttp: false },
-  3000: { name: 'Grafana / Node App', service: 'Panel de Métricas / App', proto: 'TCP', isHttp: true },
-  3306: { name: 'MySQL / MariaDB Server', service: 'Base de Datos Relacional', proto: 'TCP', isHttp: false },
-  5432: { name: 'PostgreSQL Database', service: 'Base de Datos Relacional', proto: 'TCP', isHttp: false },
-  6379: { name: 'Redis Cache Server', service: 'Memoria Caché en RAM', proto: 'TCP', isHttp: false },
-  9000: { name: 'Portainer Docker Manager', service: 'Gestor Web de Contenedores', proto: 'TCP', isHttp: true }
-};
+const DOCKER_SERVICE_PROBES = [
+  { host: 'reverse-proxy', port: 443, name: 'Reverse Proxy TLS (Caddy)', service: 'HTTPS Gateway', proto: 'TCP', isHttp: true },
+  { host: 'dashboard', port: Number(PORT), name: 'JRDB Central Operations Hub', service: 'Dashboard Interno', proto: 'TCP', isHttp: true },
+  { host: 'omnivision-ui', port: 8080, name: 'OmniVision SIEM Hub', service: 'Auditoría & Syslog UI', proto: 'TCP', isHttp: true },
+  { host: 'syslog-engine', port: 514, name: 'Syslog Network Daemon', service: 'Receptor Syslog TCP/514', proto: 'TCP', isHttp: false },
+  { host: 'db', port: 27017, name: 'MongoDB Database', service: 'Almacén NoSQL OmniVision', proto: 'TCP', isHttp: false },
+  { host: 'stremio-server', port: 11470, name: 'Stremio Streaming Engine', service: 'Servidor Multimedia', proto: 'TCP', isHttp: true }
+];
 
-app.get('/api/system/ports', requireAuth, async (req, res) => {
+app.get('/api/system/ports', requireAdmin, async (req, res) => {
   try {
-    const candidatePortsSet = new Set([80, 443, 8080, 8082, 11470, 27017, 514, 22, 53, 3000, 9000]);
-
-    // Añadir puertos definidos en las aplicaciones del dashboard
-    for (const a of settings.apps || []) {
-      if (a.port) candidatePortsSet.add(parseInt(a.port, 10));
-      if (a.customUrl) {
-        try {
-          const u = new URL(a.customUrl.startsWith('http') ? a.customUrl : 'http://' + a.customUrl);
-          if (u.port) candidatePortsSet.add(parseInt(u.port, 10));
-        } catch (e) {}
+    const probePromises = DOCKER_SERVICE_PROBES.map(async (target) => {
+      const probe = await probeLatency(target.host, target.port, 800);
+      if (probe.online && !probe.port_closed) {
+        return {
+          port: target.port,
+          host: target.host,
+          open: true,
+          protocol: target.proto,
+          status: 'LISTEN',
+          name: target.name,
+          service: target.service,
+          isHttp: target.isHttp,
+          latency_ms: probe.latency_ms
+        };
       }
-    }
-
-    // Añadir puertos de contenedores Docker detectados
-    try {
-      const containers = await getDetailedDockerContainers();
-      for (const c of containers) {
-        if (c.ports) {
-          const matches = c.ports.match(/(\d+):(\d+)/g);
-          if (matches) {
-            for (const m of matches) {
-              const pub = parseInt(m.split(':')[0], 10);
-              if (pub) candidatePortsSet.add(pub);
-            }
-          }
-        }
-      }
-    } catch (e) {}
-
-    // Sondear cada puerto localmente
-    const probePromises = Array.from(candidatePortsSet).map(port => {
-      return new Promise((resolve) => {
-        const startTime = Date.now();
-        const socket = new net.Socket();
-        let responded = false;
-        socket.setTimeout(600);
-
-        socket.on('connect', () => {
-          if (!responded) {
-            responded = true;
-            const latency = Date.now() - startTime;
-            socket.destroy();
-            const meta = KNOWN_PORT_CATALOG[port] || { name: `Servicio en Puerto ${port}`, service: 'Proceso Local', proto: 'TCP', isHttp: false };
-            resolve({
-              port,
-              open: true,
-              protocol: meta.proto || 'TCP',
-              status: 'LISTEN',
-              name: meta.name,
-              service: meta.service,
-              isHttp: !!meta.isHttp,
-              latency_ms: latency
-            });
-          }
-        });
-
-        socket.on('timeout', () => {
-          if (!responded) {
-            responded = true;
-            socket.destroy();
-            resolve(null);
-          }
-        });
-
-        socket.on('error', () => {
-          if (!responded) {
-            responded = true;
-            socket.destroy();
-            // Si el puerto está cerrado o es UDP (514), no responde TCP
-            if (port === 514) {
-              const meta = KNOWN_PORT_CATALOG[514];
-              resolve({
-                port: 514,
-                open: true,
-                protocol: 'UDP/TCP',
-                status: 'LISTEN (UDP)',
-                name: meta.name,
-                service: meta.service,
-                isHttp: false,
-                latency_ms: 1
-              });
-            } else {
-              resolve(null);
-            }
-          }
-        });
-
-        try {
-          socket.connect(port, '127.0.0.1');
-        } catch (e) {
-          resolve(null);
-        }
-      });
+      return null;
     });
 
     const results = (await Promise.all(probePromises)).filter(Boolean);
@@ -2092,7 +1860,7 @@ app.get('/api/system/ports', requireAuth, async (req, res) => {
       ports: results
     });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendSafeError(res, 500, 'Error interno auditando puertos de servicios.', err, 'system/ports');
   }
 });
 

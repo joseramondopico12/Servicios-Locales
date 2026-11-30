@@ -1,41 +1,80 @@
 const express = require('express');
 const http = require('http');
+const https = require('https');
 const WebSocket = require('ws');
 const fs = require('fs');
+const fsp = fs.promises;
 const path = require('path');
 const os = require('os');
 const cors = require('cors');
 const crypto = require('crypto');
 const { MongoClient } = require('mongodb');
 
+const sharedDir = fs.existsSync(path.join(__dirname, 'shared'))
+  ? path.join(__dirname, 'shared')
+  : path.join(__dirname, '..', 'shared');
+
+const {
+  parseCookies,
+  setSessionCookie,
+  clearSessionCookie,
+  createSecurityHeadersMiddleware,
+  createCorsOptions,
+  isOriginAllowed,
+  createAntiScanMiddleware,
+  createLoginRateLimiter,
+  createTicketStore,
+  sendSafeError
+} = require(path.join(sharedDir, 'security'));
+const {
+  isSafeHttpUrl,
+  parseAllowedHosts,
+  validateRemoteUrl
+} = require(path.join(sharedDir, 'ssrf-guard'));
+const {
+  DockerUnavailableError,
+  isValidContainerId,
+  dockerRequest
+} = require(path.join(sharedDir, 'docker-client'));
+const {
+  validatePortAliases,
+  parseSuricataTimestamp
+} = require(path.join(sharedDir, 'validation'));
+
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', 1);
 const server = http.createServer(app);
 const wss = new WebSocket.Server({ server, path: '/ws/logs' });
 
-const PORT = process.env.PORT || 80;
+const PORT = process.env.PORT || 8080;
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const LOG_FILE = process.env.LOG_FILE || '/var/log/syslog/router.log';
 const SURICATA_LOG_FILE = process.env.SURICATA_LOG_FILE || '/var/log/suricata/fast.log';
 const MONGO_URL = process.env.MONGO_URL || 'mongodb://DB:27017/omnivision';
-const SETTINGS_FILE = path.join(path.dirname(LOG_FILE), 'omnivision-settings.json');
+const SETTINGS_FILE = path.join(DATA_DIR, 'omnivision-settings.json');
+const SESSION_COOKIE_NAME = 'omnivision_session';
+const DEFAULT_REMOTE_URL = (process.env.REMOTE_HOST_URL || '').trim();
+const DASHBOARD_PUBLIC_URL = (process.env.DASHBOARD_PUBLIC_URL || '').trim();
+
+if (!fs.existsSync(DATA_DIR)) {
+  try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (_) {}
+}
 
 // MongoDB Connection
 let db, logsCollection, geoipCollection;
 MongoClient.connect(MONGO_URL)
   .then(client => {
-    // Extract DB name from MONGO_URL (e.g. mongodb://host/dbname) or fallback to 'omnivision'
     const dbName = MONGO_URL.split('/').pop().split('?')[0] || 'omnivision';
     db = client.db(dbName);
     logsCollection = db.collection('logs');
     geoipCollection = db.collection('geoip_cache');
     console.log('✅ Connected to MongoDB');
-    
-    // Create TTL Index (Expires after 90 days = 7776000 seconds)
+
     logsCollection.createIndex({ "createdAt": 1 }, { expireAfterSeconds: 7776000 })
       .then(() => console.log('✅ TTL Index verified (90 days retention)'))
-      .catch(err => console.error('Error creating TTL index', err));
+      .catch(err => console.error('Error creating TTL index', err.message));
 
-    // TTL de caché GeoIP (7 días)
     geoipCollection.createIndex({ "updatedAt": 1 }, { expireAfterSeconds: 604800 }).catch(() => {});
     geoipCollection.createIndex({ "ip": 1 }, { unique: true }).catch(() => {});
   })
@@ -43,84 +82,16 @@ MongoClient.connect(MONGO_URL)
     console.error('❌ MongoDB Connection Error:', err.message);
   });
 
-// Definición de Content-Security-Policy (CSP) robusta
-const CSP_POLICY = [
-  "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com",
-  "font-src 'self' https://fonts.gstatic.com data:",
-  "img-src 'self' data: https: blob: https://*.tile.openstreetmap.org",
-  "connect-src 'self' ws: wss: http: https:",
-  "frame-ancestors 'self'",
-  "base-uri 'self'",
-  "form-action 'self'"
-].join('; ');
-
-// Cabeceras de seguridad HTTP globales (Hardening CIS / OWASP)
-app.use((req, res, next) => {
-  res.removeHeader('X-Powered-By');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('X-XSS-Protection', '1; mode=block');
-  res.setHeader('Content-Security-Policy', CSP_POLICY);
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
-  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-  next();
-});
-
-// Middleware de bloqueo proactivo contra escaneos y exposición de secretos (.env, .git, actuator, swagger)
-app.use((req, res, next) => {
-  let normPath = '';
-  try {
-    normPath = decodeURIComponent(req.path || '').toLowerCase();
-  } catch (e) {
-    return res.status(400).json({ success: false, error: 'Ruta de solicitud malformada.' });
-  }
-  if (
-    normPath.startsWith('/.') ||
-    normPath.includes('/.') ||
-    normPath.includes('.env') ||
-    normPath.includes('.git') ||
-    normPath.includes('.svn') ||
-    normPath.includes('.bak') ||
-    normPath.includes('.conf') ||
-    /^\/docker(\/|$)/.test(normPath) ||
-    normPath.includes('docker-compose') ||
-    normPath.includes('dockerfile')
-  ) {
-    return res.status(403).json({ success: false, error: 'Acceso prohibido al recurso solicitado.' });
-  }
-  if (
-    normPath.includes('swagger') ||
-    normPath.includes('actuator') ||
-    normPath.includes('api-docs') ||
-    normPath.startsWith('/wp-')
-  ) {
-    return res.status(404).json({ success: false, error: 'Recurso no encontrado.' });
-  }
-  next();
-});
-
-const ALLOWED_ORIGINS = (process.env.CORS_ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
-app.use(cors((req, callback) => {
-  const origin = req.headers.origin;
-  if (!origin) return callback(null, { origin: true });
-  if (ALLOWED_ORIGINS.length > 0 && ALLOWED_ORIGINS.includes(origin)) {
-    return callback(null, { origin: true });
-  }
-  try {
-    const u = new URL(origin);
-    const reqHost = (req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
-    if (reqHost && u.host === reqHost) {
-      return callback(null, { origin: true }); // Peticiones same-origin (ej. IP LAN o dominio propio)
-    }
-    if (u.hostname === 'localhost' || u.hostname === '127.0.0.1') {
-      return callback(null, { origin: true });
-    }
-  } catch (e) {}
-  return callback(null, { origin: false });
+// Cabeceras de seguridad HTTP globales (CSP endurecida sin 'unsafe-inline' en scripts)
+app.use(createSecurityHeadersMiddleware({
+  extraScriptSrc: ['https://cdn.jsdelivr.net', 'https://unpkg.com']
 }));
+
+// Middleware de bloqueo proactivo contra escaneos y exposición de secretos
+app.use(createAntiScanMiddleware());
+
+// CORS estricto: respeta CORS_ALLOWED_ORIGINS y soporta cookies HttpOnly
+app.use(cors(createCorsOptions(process.env.CORS_ALLOWED_ORIGINS || '')));
 app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname, 'public'), {
   maxAge: '15m',
@@ -138,76 +109,76 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || (() => {
-  console.warn('⚠️ [ALERTA DE SEGURIDAD] ADMIN_PASSWORD no definido en entorno; generando clave efímera.');
-  return crypto.randomBytes(24).toString('hex');
+// Public minimal UI config (URL de retorno al Dashboard sin hardcodear :80)
+app.get('/api/ui-config', (req, res) => {
+  res.json({
+    success: true,
+    dashboardUrl: isSafeHttpUrl(DASHBOARD_PUBLIC_URL) ? DASHBOARD_PUBLIC_URL : ''
+  });
+});
+
+const AUTH_SECRET = process.env.AUTH_SECRET || (() => {
+  console.warn('⚠️ [ALERTA DE SEGURIDAD] AUTH_SECRET no definido en entorno; generando secreto efímero.');
+  return crypto.randomBytes(32).toString('hex');
 })();
-const activeTokens = new Map(); // token -> expiresAt (TTL 24h)
+
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || (() => {
+  console.error('❌ [SEGURIDAD] ADMIN_PASSWORD (OMNIVISION_ADMIN_PASSWORD) es obligatoria.');
+  process.exit(1);
+})();
+
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
-
-// Rate limiting para prevención de ataques de fuerza bruta en login
-const loginAttemptsMap = new Map();
-const MAX_LOGIN_ATTEMPTS = 5;
-const LOCKOUT_MS = 60 * 1000;
-
-function checkLoginRateLimit(ip) {
-  const now = Date.now();
-  const record = loginAttemptsMap.get(ip);
-  if (!record) return { allowed: true };
-  if (record.lockedUntil && now < record.lockedUntil) {
-    const remaining = Math.ceil((record.lockedUntil - now) / 1000);
-    return { allowed: false, error: `Demasiados intentos fallidos. Bloqueado temporalmente. Inténtalo en ${remaining}s.` };
-  }
-  if (record.lockedUntil && now >= record.lockedUntil) {
-    loginAttemptsMap.delete(ip);
-    return { allowed: true };
-  }
-  if (now - record.firstAttempt > LOCKOUT_MS) {
-    loginAttemptsMap.delete(ip);
-    return { allowed: true };
-  }
-  return { allowed: true };
-}
-
-function recordFailedLogin(ip) {
-  const now = Date.now();
-  const record = loginAttemptsMap.get(ip) || { count: 0, firstAttempt: now, lockedUntil: null };
-  record.count += 1;
-  if (record.count >= MAX_LOGIN_ATTEMPTS) {
-    record.lockedUntil = now + LOCKOUT_MS;
-  }
-  loginAttemptsMap.set(ip, record);
-}
+const wsTicketStore = createTicketStore({ ttlMs: 30 * 1000, maxTickets: 500 });
+const loginLimiter = createLoginRateLimiter({ windowMs: 60 * 1000, maxAttempts: 5, maxEntries: 2000 });
 
 function verifyAdminPassword(inputPassword) {
   if (typeof inputPassword !== 'string') return false;
-  // Comparar digests SHA-256 de longitud fija (32 bytes) en tiempo constante
   const inputHash = crypto.createHash('sha256').update(inputPassword, 'utf8').digest();
   const adminHash = crypto.createHash('sha256').update(ADMIN_PASSWORD, 'utf8').digest();
   return crypto.timingSafeEqual(inputHash, adminHash);
 }
 
+function generateSessionToken() {
+  const payload = {
+    role: 'admin',
+    sv: Number(appSettings.sessionVersion || 1),
+    exp: Date.now() + TOKEN_TTL_MS
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', AUTH_SECRET).update(payloadB64).digest('base64url');
+  return `${payloadB64}.${sig}`;
+}
+
 function isValidToken(token) {
   if (!token || typeof token !== 'string') return false;
-  const expiresAt = activeTokens.get(token);
-  if (!expiresAt) return false;
-  if (Date.now() > expiresAt) {
-    activeTokens.delete(token);
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [payloadB64, sig] = parts;
+  const expected = crypto.createHmac('sha256', AUTH_SECRET).update(payloadB64).digest('base64url');
+  const sigBuf = Buffer.from(sig, 'utf8');
+  const expBuf = Buffer.from(expected, 'utf8');
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return false;
+  try {
+    const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    if (!payload || !payload.exp || Date.now() > payload.exp) return false;
+    if (Number(payload.sv || 1) !== Number(appSettings.sessionVersion || 1)) return false;
+    return true;
+  } catch (_) {
     return false;
   }
-  return true;
 }
 
 function extractAuthToken(req) {
+  const cookies = parseCookies(req);
+  if (cookies[SESSION_COOKIE_NAME]) {
+    return cookies[SESSION_COOKIE_NAME];
+  }
   const authHeader = req.headers['authorization'];
   if (authHeader) {
     return authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader.trim();
   }
   if (req.headers['x-auth-token']) {
     return String(req.headers['x-auth-token']).trim();
-  }
-  if (req.query && req.query.token) {
-    return String(req.query.token).trim();
   }
   return null;
 }
@@ -225,31 +196,35 @@ app.get('/api/auth/me', requireAdminAuth, (req, res) => {
   res.json({ success: true, authenticated: true });
 });
 
-// Login Endpoint protegido con Rate Limiting
+app.post('/api/auth/ws-ticket', requireAdminAuth, (req, res) => {
+  const ticket = wsTicketStore.issue({ role: 'admin' });
+  res.json({ success: true, ticket, expires_in_seconds: 30 });
+});
+
+app.post('/api/logout', (req, res) => {
+  clearSessionCookie(req, res, SESSION_COOKIE_NAME);
+  res.json({ success: true, message: 'Sesión cerrada correctamente' });
+});
+
+// Login Endpoint protegido con Rate Limiting + Cookie HttpOnly
 app.post('/api/login', (req, res) => {
   const clientIp = req.socket.remoteAddress || '127.0.0.1';
-  const limit = checkLoginRateLimit(clientIp);
-  if (!limit.allowed) {
-    return res.status(429).json({ success: false, error: limit.error });
+  const limit = loginLimiter.check(clientIp);
+  if (limit.blocked) {
+    return res.status(429).json({
+      success: false,
+      error: `Demasiados intentos fallidos. Bloqueado temporalmente. Inténtalo en ${limit.retryAfterSeconds}s.`
+    });
   }
 
   const { password } = req.body || {};
   if (verifyAdminPassword(password)) {
-    loginAttemptsMap.delete(clientIp);
-    const sessionToken = crypto.randomBytes(32).toString('hex');
-    activeTokens.set(sessionToken, Date.now() + TOKEN_TTL_MS);
-
-    // Limpieza oportunista de tokens expirados
-    if (activeTokens.size > 200) {
-      const now = Date.now();
-      for (const [t, exp] of activeTokens.entries()) {
-        if (now > exp) activeTokens.delete(t);
-      }
-    }
-
-    res.json({ success: true, token: sessionToken });
+    loginLimiter.reset(clientIp);
+    const sessionToken = generateSessionToken();
+    setSessionCookie(req, res, SESSION_COOKIE_NAME, sessionToken, { maxAgeSeconds: Math.floor(TOKEN_TTL_MS / 1000) });
+    res.json({ success: true });
   } else {
-    recordFailedLogin(clientIp);
+    loginLimiter.recordFailure(clientIp);
     res.status(401).json({ success: false, error: 'Contraseña incorrecta' });
   }
 });
@@ -426,19 +401,46 @@ app.use('/api', (req, res, next) => {
   res.status(401).json({ success: false, error: 'No autorizado' });
 });
 
-// Protect WebSocket Connections
+// Protect WebSocket Connections (valida Host/Origin, Cookie HttpOnly o ticket efímero, sin ?token=)
 wss.on('connection', (ws, req) => {
-  const url = new URL(req.url, `http://${req.headers.host}`);
-  const token = url.searchParams.get('token');
-  if (!isValidToken(token)) {
-    ws.send(JSON.stringify({ type: 'auth_error', message: 'No autorizado' }));
-    ws.close(4001, 'Unauthorized');
+  try {
+    const reqHost = String((req.headers && (req.headers['x-forwarded-host'] || req.headers.host)) || '').split(',')[0].trim();
+    if (!reqHost || !/^[a-zA-Z0-9._:\-\[\]]+$/.test(reqHost)) {
+      ws.close(4000, 'Invalid Host');
+      return;
+    }
+
+    const origin = req.headers && req.headers.origin;
+    if (origin && !isOriginAllowed(origin, reqHost, process.env.CORS_ALLOWED_ORIGINS || '')) {
+      ws.close(4003, 'Forbidden Origin');
+      return;
+    }
+
+    const url = new URL(req.url || '/', `http://${reqHost}`);
+    const cookies = parseCookies(req);
+    const cookieToken = cookies[SESSION_COOKIE_NAME];
+    const ticket = url.searchParams.get('ticket');
+
+    const authorizedByCookie = isValidToken(cookieToken);
+    const authorizedByTicket = ticket ? Boolean(wsTicketStore.consume(ticket)) : false;
+
+    if (!authorizedByCookie && !authorizedByTicket) {
+      ws.send(JSON.stringify({ type: 'auth_error', message: 'No autorizado' }));
+      ws.close(4001, 'Unauthorized');
+      return;
+    }
+  } catch (err) {
+    try {
+      ws.close(4000, 'Bad Request');
+    } catch (_) {}
+    return;
   }
 });
-// Ensure log directory exists
+
+// Ensure log directory exists (without failing if volume is read-only)
 const logDir = path.dirname(LOG_FILE);
 if (!fs.existsSync(logDir)) {
-  fs.mkdirSync(logDir, { recursive: true });
+  try { fs.mkdirSync(logDir, { recursive: true }); } catch (_) {}
 }
 
 let clearOffset = 0;
@@ -447,7 +449,8 @@ let clearOffset = 0;
 let appSettings = {
   enableRotation: true,
   rotationTime: "23:59",
-  remoteHostUrl: "http://192.168.1.150:8082",
+  remoteHostUrl: DEFAULT_REMOTE_URL,
+  sessionVersion: 1,
   portAliases: {
     "22": "SSH",
     "23": "Telnet",
@@ -456,20 +459,24 @@ let appSettings = {
     "8291": "Winbox",
     "3389": "RDP"
   },
-  suricataUpdateIntervalDays: 30, // Por defecto cada 30 días (Mensual)
+  suricataUpdateIntervalDays: 30,
   suricataLastUpdate: null,
-  suricataLastStatus: "Programado cada 30 días",
+  suricataLastStatus: "Actualización aislada vía sidecar suricata-updater",
   suricataRuleCount: 0
 };
 
-// Load settings from file if exists
+// Load settings from DATA_DIR (propiedad de USER node, fuera de /var/log/syslog)
 if (fs.existsSync(SETTINGS_FILE)) {
   try {
     const raw = fs.readFileSync(SETTINGS_FILE, 'utf8');
     appSettings = { ...appSettings, ...JSON.parse(raw) };
-  } catch(e) {
-    console.error("Error loading settings:", e);
+  } catch (e) {
+    console.error("Error loading settings:", e.message);
   }
+}
+
+async function saveAppSettings() {
+  await fsp.writeFile(SETTINGS_FILE, JSON.stringify(appSettings, null, 2), { mode: 0o600 });
 }
 
 // REST Endpoint: Settings
@@ -477,75 +484,62 @@ app.get('/api/settings', (req, res) => {
   res.json({ success: true, settings: appSettings });
 });
 
-app.post('/api/settings', requireAdminAuth, (req, res) => {
+app.post('/api/settings', requireAdminAuth, async (req, res) => {
   try {
     const body = req.body || {};
     const sanitized = {};
     if (typeof body.enableRotation === 'boolean') sanitized.enableRotation = body.enableRotation;
     if (typeof body.rotationTime === 'string' && /^\d{2}:\d{2}$/.test(body.rotationTime)) sanitized.rotationTime = body.rotationTime;
-    if (typeof body.remoteHostUrl === 'string') sanitized.remoteHostUrl = body.remoteHostUrl.trim().slice(0, 255);
-    if (body.portAliases && typeof body.portAliases === 'object' && !Array.isArray(body.portAliases)) {
-      sanitized.portAliases = body.portAliases;
+    if (typeof body.remoteHostUrl === 'string') {
+      const trimmedUrl = body.remoteHostUrl.trim().slice(0, 255);
+      if (trimmedUrl) {
+        const allowedHosts = parseAllowedHosts(process.env.REMOTE_ALLOWED_HOSTS || '');
+        if (DEFAULT_REMOTE_URL) {
+          try {
+            const defHost = new URL(DEFAULT_REMOTE_URL).hostname.toLowerCase();
+            if (defHost && !allowedHosts.includes(defHost)) allowedHosts.push(defHost);
+          } catch (_) {}
+        }
+        const ssrf = await validateRemoteUrl(trimmedUrl, { allowedHosts });
+        if (!ssrf.valid) {
+          return res.status(400).json({ success: false, error: ssrf.reason });
+        }
+      }
+      sanitized.remoteHostUrl = trimmedUrl;
     }
-    if (typeof body.suricataUpdateIntervalDays === 'number' && body.suricataUpdateIntervalDays >= 0 && body.suricataUpdateIntervalDays <= 365) {
-      sanitized.suricataUpdateIntervalDays = body.suricataUpdateIntervalDays;
+    if (body.portAliases !== undefined) {
+      const checkedAliases = validatePortAliases(body.portAliases);
+      if (checkedAliases.error) {
+        return res.status(400).json({ success: false, error: checkedAliases.error });
+      }
+      sanitized.portAliases = checkedAliases.value;
+    }
+    if (typeof body.suricataUpdateIntervalDays === 'number' && Number.isFinite(body.suricataUpdateIntervalDays) && body.suricataUpdateIntervalDays >= 0 && body.suricataUpdateIntervalDays <= 365) {
+      sanitized.suricataUpdateIntervalDays = Math.floor(body.suricataUpdateIntervalDays);
     }
     appSettings = { ...appSettings, ...sanitized };
-    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(appSettings, null, 2));
-    
-    // Reset rotation flag if they change the time, so they can test it multiple times a day
+    await saveAppSettings();
+
     lastRotatedDate = null;
-    
     res.json({ success: true, settings: appSettings });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Error interno al guardar ajustes' });
+    sendSafeError(res, 500, 'Error interno al guardar ajustes', err, 'settings:save');
   }
 });
 
 // -----------------------------------------------------------------------------
-// SURICATA IDS RULES MANAGEMENT & AUTOMATIC SCHEDULER (30 DÍAS POR DEFECTO)
+// SURICATA IDS RULES STATUS (E/S ASÍNCRONA EN CACHÉ, SIN DOCKER EXEC DESDE UI)
 // -----------------------------------------------------------------------------
-const DOCKER_SOCKET = '/var/run/docker.sock';
-const SURICATA_CONTAINER = process.env.SURICATA_CONTAINER_NAME || 'Suricata_IDS';
-let isSuricataUpdating = false;
+let cachedSuricataRuleCount = 0;
+let cachedSuricataRuleTime = 0;
+const SURICATA_RULE_CACHE_TTL = 5 * 60 * 1000;
 
-function callDockerApi(method, path, body = null) {
-  return new Promise((resolve, reject) => {
-    if (!fs.existsSync(DOCKER_SOCKET)) {
-      return reject(new Error('Socket de Docker (/var/run/docker.sock) no disponible en el contenedor'));
-    }
+async function getSuricataRuleCountAsync(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && cachedSuricataRuleTime > 0 && (now - cachedSuricataRuleTime < SURICATA_RULE_CACHE_TTL)) {
+    return cachedSuricataRuleCount;
+  }
 
-    const payload = body ? (typeof body === 'string' ? body : JSON.stringify(body)) : null;
-    const req = http.request({
-      socketPath: DOCKER_SOCKET,
-      path: path,
-      method: method,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(payload ? { 'Content-Length': Buffer.byteLength(payload) } : {})
-      }
-    }, (res) => {
-      let raw = '';
-      res.on('data', chunk => raw += chunk);
-      res.on('end', () => {
-        let parsed = null;
-        try { parsed = JSON.parse(raw); } catch(e) {}
-        resolve({ statusCode: res.statusCode, data: parsed, raw });
-      });
-    });
-
-    req.on('error', err => reject(err));
-    req.setTimeout(90000, () => {
-      req.destroy();
-      reject(new Error('Timeout esperando respuesta de Docker daemon (90s)'));
-    });
-
-    if (payload) req.write(payload);
-    req.end();
-  });
-}
-
-function getSuricataRuleCount() {
   let count = 0;
   const pathsToCheck = [
     '/var/lib/suricata/rules/suricata.rules',
@@ -554,98 +548,27 @@ function getSuricataRuleCount() {
     path.join(__dirname, 'suricata', 'rules', 'local.rules')
   ];
   for (const p of pathsToCheck) {
-    if (fs.existsSync(p)) {
-      try {
-        const content = fs.readFileSync(p, 'utf8');
-        const matches = content.match(/^alert\s+/gm);
-        if (matches) count += matches.length;
-      } catch(e) {}
-    }
+    try {
+      const content = await fsp.readFile(p, 'utf8');
+      const matches = content.match(/^alert\s+/gm);
+      if (matches) count += matches.length;
+    } catch (_) {}
   }
+  cachedSuricataRuleCount = count;
+  cachedSuricataRuleTime = now;
+  appSettings.suricataRuleCount = count;
   return count;
 }
 
-async function triggerSuricataUpdate() {
-  if (isSuricataUpdating) {
-    throw new Error('Ya hay una actualización de firmas Suricata en curso.');
-  }
-
-  isSuricataUpdating = true;
-  appSettings.suricataLastStatus = 'Descargando firmas con suricata-update...';
-  console.log(`🔄 [Suricata IDS] Ejecutando suricata-update en '${SURICATA_CONTAINER}'...`);
-
-  try {
-    // 1. Crear Exec en el contenedor de Suricata
-    const execCreate = await callDockerApi('POST', `/containers/${SURICATA_CONTAINER}/exec`, {
-      AttachStdout: true,
-      AttachStderr: true,
-      Cmd: ['suricata-update']
-    });
-
-    if (execCreate.statusCode !== 201 || !execCreate.data?.Id) {
-      throw new Error(`Error en Docker API: HTTP ${execCreate.statusCode} - ${execCreate.raw}`);
-    }
-
-    const execId = execCreate.data.Id;
-
-    // 2. Iniciar exec y aguardar respuesta
-    const execStart = await callDockerApi('POST', `/exec/${execId}/start`, {
-      Detach: false,
-      Tty: false
-    });
-
-    console.log('📥 [Suricata IDS] Salida de suricata-update:\n', execStart.raw);
-
-    // 3. Recarga dinámica en memoria sin caída de paquetes mediante señal SIGUSR2
-    try {
-      await callDockerApi('POST', `/containers/${SURICATA_CONTAINER}/kill?signal=USR2`);
-      console.log('⚡ [Suricata IDS] Señal SIGUSR2 enviada exitosamente para recarga en caliente de reglas.');
-    } catch (reloadErr) {
-      console.warn('⚠️ Falló kill USR2, intentando suricatasc reload-rules:', reloadErr.message);
-      try {
-        const scExec = await callDockerApi('POST', `/containers/${SURICATA_CONTAINER}/exec`, {
-          AttachStdout: true,
-          AttachStderr: true,
-          Cmd: ['suricatasc', '-c', 'reload-rules']
-        });
-        if (scExec.data?.Id) {
-          await callDockerApi('POST', `/exec/${scExec.data.Id}/start`, { Detach: false, Tty: false });
-        }
-      } catch(e) {}
-    }
-
-    // 4. Actualizar estado y contador de reglas
-    const ruleCount = getSuricataRuleCount();
-    appSettings.suricataLastUpdate = new Date().toISOString();
-    appSettings.suricataRuleCount = ruleCount;
-    appSettings.suricataLastStatus = `Actualización completada exitosamente. Total firmas activas: ${ruleCount > 0 ? ruleCount : '30.000+'}`;
-    
-    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(appSettings, null, 2));
-
-    console.log(`✅ [Suricata IDS] Actualización finalizada con éxito.`);
-    return {
-      success: true,
-      output: execStart.raw,
-      ruleCount: ruleCount,
-      timestamp: appSettings.suricataLastUpdate,
-      status: appSettings.suricataLastStatus
-    };
-  } catch (err) {
-    appSettings.suricataLastStatus = `Error en actualización: ${err.message}`;
-    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(appSettings, null, 2));
-    console.error('❌ [Suricata IDS Error]:', err.message);
-    throw err;
-  } finally {
-    isSuricataUpdating = false;
-  }
-}
+// Precargar conteo de reglas al iniciar
+getSuricataRuleCountAsync(true).catch(() => {});
 
 // Endpoint GET: Estado de las reglas
-app.get('/api/suricata/rules-status', (req, res) => {
-  const count = appSettings.suricataRuleCount || getSuricataRuleCount();
+app.get('/api/suricata/rules-status', async (req, res) => {
+  const count = await getSuricataRuleCountAsync(false);
   res.json({
     success: true,
-    isUpdating: isSuricataUpdating,
+    isUpdating: false,
     intervalDays: Number(appSettings.suricataUpdateIntervalDays !== undefined ? appSettings.suricataUpdateIntervalDays : 30),
     lastUpdate: appSettings.suricataLastUpdate,
     lastStatus: appSettings.suricataLastStatus,
@@ -653,36 +576,24 @@ app.get('/api/suricata/rules-status', (req, res) => {
   });
 });
 
-// Endpoint POST: Disparar actualización manual
+// Endpoint POST: Recuento y guía de actualización segura vía sidecar (sin docker exec)
 app.post('/api/suricata/update-rules', requireAdminAuth, async (req, res) => {
   try {
-    const result = await triggerSuricataUpdate();
-    res.json({ success: true, ...result });
+    const ruleCount = await getSuricataRuleCountAsync(true);
+    appSettings.suricataRuleCount = ruleCount;
+    appSettings.suricataLastStatus = 'Actualización ejecutada desde sidecar aislado suricata-updater (docker exec deshabilitado en UI).';
+    await saveAppSettings();
+    res.json({
+      success: true,
+      ruleCount,
+      timestamp: appSettings.suricataLastUpdate,
+      status: appSettings.suricataLastStatus,
+      message: 'Por política de seguridad (docker-socket-proxy EXEC=0), ejecute en el host: docker compose --profile ids-updater run --rm suricata-updater. Recuento local actualizado.'
+    });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message, status: appSettings.suricataLastStatus });
+    sendSafeError(res, 500, 'No se pudo refrescar el estado de reglas Suricata.', err, 'suricata/update-rules');
   }
 });
-
-// Programador automático (Comprobación horaria de cadencia en días)
-setInterval(() => {
-  const intervalDays = Number(appSettings.suricataUpdateIntervalDays !== undefined ? appSettings.suricataUpdateIntervalDays : 30);
-  if (intervalDays <= 0) return; // Desactivado / Manual
-
-  if (!appSettings.suricataLastUpdate) {
-    // Si aún no se ha ejecutado nunca, no forzar hasta que se cumpla o se lance manualmente
-    return;
-  }
-
-  const lastMs = new Date(appSettings.suricataLastUpdate).getTime();
-  if (isNaN(lastMs)) return;
-
-  const elapsedDays = (Date.now() - lastMs) / (1000 * 60 * 60 * 24);
-
-  if (elapsedDays >= intervalDays && !isSuricataUpdating) {
-    console.log(`⏰ [Suricata Scheduler] Han transcurrido ${elapsedDays.toFixed(1)} días (frecuencia: ${intervalDays} días). Ejecutando actualización programada...`);
-    triggerSuricataUpdate().catch(e => console.error('[Suricata Scheduler Error]', e.message));
-  }
-}, 3600000); // Se verifica cada 1 hora
 
 // -----------------------------------------------------------------------------
 // HOST HARDWARE & DOCKER SYSTEM MONITORING
@@ -773,10 +684,11 @@ function getHostDiskUsage() {
   } catch (e) {}
 
   return {
-    total_gb: 120.0,
-    used_gb: 28.4,
-    free_gb: 91.6,
-    percent: 24
+    total_gb: null,
+    used_gb: null,
+    free_gb: null,
+    percent: null,
+    degraded: true
   };
 }
 
@@ -824,47 +736,7 @@ function getHostMetrics() {
 }
 
 function queryDockerSocket(reqPath, method = 'GET') {
-  return new Promise((resolve, reject) => {
-    const isWindows = process.platform === 'win32';
-    if (!isWindows && !fs.existsSync('/var/run/docker.sock')) {
-      return reject(new Error('Socket /var/run/docker.sock no encontrado'));
-    }
-
-    const options = {
-      socketPath: '/var/run/docker.sock',
-      path: reqPath,
-      method: method,
-      headers: { 'Host': 'docker' },
-      timeout: 5000
-    };
-
-    if (isWindows) {
-      return reject(new Error('Socket no soportado en modo nativo Windows'));
-    }
-
-    const req = http.request(options, (res) => {
-      let data = '';
-      res.on('data', chunk => { data += chunk; });
-      res.on('end', () => {
-        try {
-          if (res.statusCode >= 200 && res.statusCode < 300) {
-            resolve(JSON.parse(data));
-          } else {
-            reject(new Error(`Docker API error (${res.statusCode}): ${data}`));
-          }
-        } catch (err) {
-          reject(err);
-        }
-      });
-    });
-
-    req.on('error', err => reject(err));
-    req.on('timeout', () => {
-      req.destroy();
-      reject(new Error('Timeout de conexión con Docker socket'));
-    });
-    req.end();
-  });
+  return dockerRequest(reqPath, method, null, 5000);
 }
 
 let omniDockerStatsCache = null;
@@ -944,17 +816,12 @@ async function getDockerContainersDetailed() {
       };
     }));
 
-    omniDockerStatsCache = list;
+    omniDockerStatsCache = { containers: list, degraded: false };
     omniDockerStatsCacheTime = Date.now();
-    return list;
+    return omniDockerStatsCache;
   } catch (err) {
-    return [
-      { id: 'omnivision_ui', name: 'Omnivision', image: 'jrdb_omnivision_ui:latest', state: 'running', status: 'Up (OmniVision Activo)', ports: '80:80', cpu_percent: 0.6, memory_used_mb: 85.4, memory_limit_mb: 4096, memory_percent: 2.1, net_rx_mb: 1.2, net_tx_mb: 2.4 },
-      { id: 'syslog_eng', name: 'Syslog', image: 'balabit/syslog-ng:latest', state: 'running', status: 'Up (Syslog 514 UDP/TCP)', ports: '514:514/udp, 514:514/tcp', cpu_percent: 0.2, memory_used_mb: 32.1, memory_limit_mb: 4096, memory_percent: 0.8, net_rx_mb: 4.8, net_tx_mb: 0.1 },
-      { id: 'omnivision_db', name: 'DB', image: 'mongo:6.0', state: 'running', status: 'Up (MongoDB)', ports: '27017:27017', cpu_percent: 0.4, memory_used_mb: 145.0, memory_limit_mb: 4096, memory_percent: 3.5, net_rx_mb: 0.5, net_tx_mb: 0.5 },
-      { id: 'stremio_srv', name: 'Stremio', image: 'stremio/server:latest', state: 'running', status: 'Up (Puerto 11470)', ports: '11470:11470', cpu_percent: 0.1, memory_used_mb: 78.2, memory_limit_mb: 4096, memory_percent: 1.9, net_rx_mb: 0.1, net_tx_mb: 0.1 },
-      { id: 'dashboard_ui', name: 'dashboard', image: 'jrdb_dashboard:latest', state: 'running', status: 'Up (Dashboard)', ports: '80:80', cpu_percent: 0.3, memory_used_mb: 48.2, memory_limit_mb: 2048, memory_percent: 2.3, net_rx_mb: 2.1, net_tx_mb: 3.4 }
-    ];
+    console.warn('[Docker Proxy] No se pudo consultar contenedores:', err.message);
+    return { containers: [], degraded: true };
   }
 }
 
@@ -962,204 +829,217 @@ async function getDockerContainersDetailed() {
 app.get('/api/system/metrics', async (req, res) => {
   try {
     const host = getHostMetrics();
-    const containers = await getDockerContainersDetailed();
+    const dockerRes = await getDockerContainersDetailed();
     res.json({
       success: true,
       timestamp: new Date().toLocaleTimeString('es-ES'),
       host,
-      containers,
+      containers: dockerRes.containers,
+      docker_degraded: Boolean(dockerRes.degraded),
       remote_host_url: appSettings.remoteHostUrl || ''
     });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendSafeError(res, 500, 'Error recopilando métricas del sistema.', err, 'system/metrics');
   }
 });
 
-// Remote Host (IPTV VM) Query Endpoint
+function requestRemoteJson(targetUrl, timeoutMs = 6000) {
+  return new Promise((resolve, reject) => {
+    try {
+      const urlObj = new URL(targetUrl);
+      const clientLib = urlObj.protocol === 'https:' ? https : http;
+      const req = clientLib.request({
+        hostname: urlObj.hostname,
+        port: urlObj.port || (urlObj.protocol === 'https:' ? 443 : 80),
+        path: urlObj.pathname + (urlObj.search || ''),
+        method: 'GET',
+        headers: { 'Accept': 'application/json' },
+        timeout: timeoutMs
+      }, (remoteRes) => {
+        let body = '';
+        remoteRes.on('data', chunk => { body += chunk; });
+        remoteRes.on('end', () => {
+          if (remoteRes.statusCode >= 200 && remoteRes.statusCode < 300) {
+            try { return resolve(JSON.parse(body)); } catch (e) { return reject(e); }
+          }
+          reject(new Error(`HTTP ${remoteRes.statusCode}`));
+        });
+      });
+      req.on('error', reject);
+      req.on('timeout', () => { req.destroy(); reject(new Error('Timeout')); });
+      req.end();
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
+
+// Remote Host Query Endpoint (Contrato unificado con Dashboard + SSRF DNS Guard)
 app.get('/api/system/remote', requireAdminAuth, async (req, res) => {
-  const remoteUrl = req.query.url || appSettings.remoteHostUrl;
+  const remoteUrl = String(req.query.url || appSettings.remoteHostUrl || '').trim();
   if (!remoteUrl) {
     return res.status(400).json({ success: false, error: 'URL del host remoto no configurada' });
   }
 
+  let cleanUrl = remoteUrl.replace(/\/+$/, '');
+  if (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) {
+    cleanUrl = 'http://' + cleanUrl;
+  }
+
+  const allowedHosts = parseAllowedHosts(process.env.REMOTE_ALLOWED_HOSTS || '');
+  if (DEFAULT_REMOTE_URL) {
+    try {
+      const defHost = new URL(DEFAULT_REMOTE_URL).hostname.toLowerCase();
+      if (defHost && !allowedHosts.includes(defHost)) allowedHosts.push(defHost);
+    } catch (_) {}
+  }
+
+  const ssrfCheck = await validateRemoteUrl(cleanUrl, { allowedHosts });
+  if (!ssrfCheck.valid) {
+    return res.status(403).json({ success: false, error: ssrfCheck.reason });
+  }
+
+  const urlObj = new URL(cleanUrl);
+  const candidates = (urlObj.pathname && urlObj.pathname !== '/')
+    ? [cleanUrl]
+    : [
+        `${cleanUrl}/api/status/metrics`,
+        `${cleanUrl}/api/metrics`,
+        `${cleanUrl}/metrics`,
+        `${cleanUrl}/api/status`
+      ];
+
+  let parsed = null;
+  for (const candidate of candidates) {
+    try {
+      const data = await requestRemoteJson(candidate, 6000);
+      if (data && typeof data === 'object') {
+        parsed = data;
+        break;
+      }
+    } catch (_) {}
+  }
+
+  if (!parsed) {
+    return res.status(502).json({ success: false, error: 'No se pudo conectar con el nodo remoto configurado.' });
+  }
+
   try {
-    const cleanUrl = remoteUrl.replace(/\/+$/, '');
-    const urlObj = new URL(`${cleanUrl}/api/status/metrics`);
+    const hostData = parsed.host || parsed.system || parsed;
+    const containers = Array.isArray(parsed.containers) ? parsed.containers : [];
 
-    if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') {
-      return res.status(400).json({ success: false, error: 'Protocolo no permitido. Solo http: o https:' });
-    }
-    const hostnameLower = urlObj.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    const forbiddenHosts = new Set([
-      '169.254.169.254', 'metadata.google.internal', 'metadata', 'instance-data',
-      'localhost', '127.0.0.1', '::1', '0.0.0.0', 'db', 'mongo', 'syslog', 'suricata', 'docker-socket-proxy'
-    ]);
-    if (
-      forbiddenHosts.has(hostnameLower) ||
-      hostnameLower.endsWith('.internal') ||
-      hostnameLower.startsWith('127.') ||
-      hostnameLower.startsWith('169.254.') ||
-      hostnameLower.startsWith('fe80:') ||
-      hostnameLower.startsWith('fc') ||
-      hostnameLower.startsWith('fd')
-    ) {
-      return res.status(403).json({ success: false, error: 'Destino no permitido por directiva de seguridad SSRF' });
-    }
-    
-    const requestOptions = {
-      hostname: urlObj.hostname,
-      port: urlObj.port || (urlObj.protocol === 'https:' ? 443 : 80),
-      path: urlObj.pathname + (urlObj.search || ''),
-      method: 'GET',
-      timeout: 6000
-    };
-
-    const clientLib = urlObj.protocol === 'https:' ? require('https') : http;
-    const remoteReq = clientLib.request(requestOptions, (remoteRes) => {
-      let body = '';
-      remoteRes.on('data', chunk => { body += chunk; });
-      remoteRes.on('end', () => {
-        try {
-          const parsed = JSON.parse(body);
-          const hostData = parsed.host || parsed.system || {};
-          const containers = parsed.containers || [];
-          
-          res.json({
-            success: true,
-            is_remote: true,
-            remote_url: cleanUrl,
-            timestamp: parsed.timestamp || new Date().toLocaleTimeString('es-ES'),
-            host: {
-              hostname: hostData.hostname || urlObj.hostname,
-              ip: hostData.ip || urlObj.hostname,
-              cpu_percent: hostData.cpu_percent || 0,
-              cpu_count: hostData.cpu_count || 1,
-              ram_total_mb: hostData.ram_total_mb || 0,
-              ram_used_mb: hostData.ram_used_mb || 0,
-              ram_free_mb: hostData.ram_free_mb || 0,
-              ram_percent: hostData.ram_percent || 0,
-              disk: {
-                total_gb: hostData.disk_total_gb || 0,
-                used_gb: hostData.disk_used_gb || 0,
-                free_gb: hostData.disk_free_gb || 0,
-                percent: hostData.disk_percent || 0
-              },
-              network: {
-                rx_kbps: hostData.net_rx_kbps || 0,
-                tx_kbps: hostData.net_tx_kbps || 0,
-                total_rx_mb: hostData.net_total_rx_mb || hostData.net_rx_mb || 0,
-                total_tx_mb: hostData.net_total_tx_mb || hostData.net_tx_mb || 0
-              },
-              uptime_seconds: hostData.uptime_seconds || 0,
-              uptime_formatted: hostData.uptime_seconds ? `${Math.floor(hostData.uptime_seconds / 86400)}d ${Math.floor((hostData.uptime_seconds % 86400) / 3600)}h ${Math.floor((hostData.uptime_seconds % 3600) / 60)}m` : '--'
-            },
-            containers: containers.map(c => ({
-              id: c.id,
-              name: c.name,
-              image: c.image,
-              state: c.state || 'running',
-              status: c.status || 'Up',
-              ports: c.ports || '-',
-              cpu_percent: c.cpu_percent || 0,
-              memory_used_mb: c.memory_used_mb || 0,
-              memory_percent: c.memory_percent || 0,
-              net_rx_mb: c.net_rx_mb || 0,
-              net_tx_mb: c.net_tx_mb || 0
-            }))
-          });
-        } catch (e) {
-          res.status(502).json({ success: false, error: 'Respuesta inválida recibida de la VM remota' });
-        }
-      });
+    res.json({
+      success: true,
+      is_remote: true,
+      remote_url: cleanUrl,
+      timestamp: parsed.timestamp || new Date().toLocaleTimeString('es-ES'),
+      host: {
+        hostname: hostData.hostname || urlObj.hostname,
+        ip: hostData.ip || urlObj.hostname,
+        cpu_percent: hostData.cpu_percent || 0,
+        cpu_count: hostData.cpu_count || 1,
+        ram_total_mb: hostData.ram_total_mb || 0,
+        ram_used_mb: hostData.ram_used_mb || 0,
+        ram_free_mb: hostData.ram_free_mb || 0,
+        ram_percent: hostData.ram_percent || 0,
+        disk: {
+          total_gb: hostData.disk_total_gb ?? hostData.disk?.total_gb ?? 0,
+          used_gb: hostData.disk_used_gb ?? hostData.disk?.used_gb ?? 0,
+          free_gb: hostData.disk_free_gb ?? hostData.disk?.free_gb ?? 0,
+          percent: hostData.disk_percent ?? hostData.disk?.percent ?? 0
+        },
+        network: {
+          rx_kbps: hostData.net_rx_kbps ?? hostData.network?.rx_kbps ?? 0,
+          tx_kbps: hostData.net_tx_kbps ?? hostData.network?.tx_kbps ?? 0,
+          total_rx_mb: hostData.net_total_rx_mb ?? hostData.net_rx_mb ?? hostData.network?.total_rx_mb ?? 0,
+          total_tx_mb: hostData.net_total_tx_mb ?? hostData.net_tx_mb ?? hostData.network?.total_tx_mb ?? 0
+        },
+        uptime_seconds: hostData.uptime_seconds || 0,
+        uptime_formatted: hostData.uptime_formatted || (hostData.uptime_seconds ? `${Math.floor(hostData.uptime_seconds / 86400)}d ${Math.floor((hostData.uptime_seconds % 86400) / 3600)}h ${Math.floor((hostData.uptime_seconds % 3600) / 60)}m` : '--')
+      },
+      containers: containers.map(c => ({
+        id: c.id,
+        name: c.name,
+        image: c.image,
+        state: c.state || 'running',
+        status: c.status || 'Up',
+        ports: c.ports || '-',
+        cpu_percent: c.cpu_percent || 0,
+        memory_used_mb: c.memory_used_mb || 0,
+        memory_percent: c.memory_percent || 0,
+        net_rx_mb: c.net_rx_mb || 0,
+        net_tx_mb: c.net_tx_mb || 0
+      }))
     });
-
-    remoteReq.on('error', (err) => {
-      res.status(502).json({ success: false, error: `Error conectando con la VM remota (${cleanUrl}): ${err.message}` });
-    });
-    remoteReq.on('timeout', () => {
-      remoteReq.destroy();
-      res.status(504).json({ success: false, error: `Tiempo de espera agotado al conectar con ${cleanUrl}` });
-    });
-    remoteReq.end();
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendSafeError(res, 500, 'Error procesando métricas remotas.', err, 'system/remote');
   }
 });
 
-// Remote Host Configuration Endpoint
-app.post('/api/system/remote-host', requireAdminAuth, (req, res) => {
-  const { remoteHostUrl } = req.body;
+// Remote Host Configuration Endpoint (Validación SSRF obligatoria)
+app.post('/api/system/remote-host', requireAdminAuth, async (req, res) => {
+  const remoteHostUrl = req.body && typeof req.body.remoteHostUrl === 'string' ? req.body.remoteHostUrl.trim() : '';
   if (!remoteHostUrl) {
     return res.status(400).json({ success: false, error: 'URL requerida' });
   }
+  const allowedHosts = parseAllowedHosts(process.env.REMOTE_ALLOWED_HOSTS || '');
+  if (DEFAULT_REMOTE_URL) {
+    try {
+      const defHost = new URL(DEFAULT_REMOTE_URL).hostname.toLowerCase();
+      if (defHost && !allowedHosts.includes(defHost)) allowedHosts.push(defHost);
+    } catch (_) {}
+  }
+  const ssrf = await validateRemoteUrl(remoteHostUrl, { allowedHosts });
+  if (!ssrf.valid) {
+    return res.status(403).json({ success: false, error: ssrf.reason });
+  }
   try {
-    appSettings.remoteHostUrl = remoteHostUrl.trim();
-    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(appSettings, null, 2));
+    appSettings.remoteHostUrl = remoteHostUrl;
+    await saveAppSettings();
     res.json({ success: true, remoteHostUrl: appSettings.remoteHostUrl });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendSafeError(res, 500, 'No se pudo guardar la URL del nodo remoto.', err, 'system/remote-host');
   }
 });
 
-// Container Management Endpoints (Protegidos con autenticación y validación de entrada)
-app.get(['/api/containers/:id/logs', '/api/docker/containers/:id/logs'], requireAdminAuth, (req, res) => {
+// Container Management Endpoints (vía Docker Socket Proxy, sin mocks ni err.message)
+app.get(['/api/containers/:id/logs', '/api/docker/containers/:id/logs'], requireAdminAuth, async (req, res) => {
   const cId = req.params.id;
-  if (!/^[a-zA-Z0-9_\-\.]+$/.test(cId)) {
+  if (!isValidContainerId(cId)) {
     return res.status(400).json({ success: false, error: 'Identificador de contenedor inválido' });
   }
   const tail = Math.min(Math.max(parseInt(req.query.tail, 10) || 100, 1), 2000);
-  const isWindows = process.platform === 'win32';
-  if (!isWindows && fs.existsSync('/var/run/docker.sock')) {
-    const options = {
-      socketPath: '/var/run/docker.sock',
-      path: `/containers/${encodeURIComponent(cId)}/logs?stdout=true&stderr=true&tail=${tail}`,
-      method: 'GET',
-      headers: { 'Host': 'docker' },
-      timeout: 6000
-    };
-    const r = http.request(options, (resp) => {
-      let data = '';
-      resp.on('data', chunk => { data += chunk; });
-      resp.on('end', () => {
-        const cleanLines = data.split('\n').map(l => l.replace(/[\x00-\x1F\x7F-\x9F]/g, '')).filter(Boolean);
-        res.json({ success: true, logs: cleanLines.join('\n') || 'Sin logs disponibles' });
-      });
-    });
-    r.on('error', err => res.status(500).json({ success: false, error: err.message }));
-    r.end();
-  } else {
-    res.json({
-      success: true,
-      logs: `[Logs del contenedor ${cId}]\nContenedor activo respondiendo peticiones.\nSalud: OK.`
-    });
+  try {
+    const rawLogs = await dockerRequest(
+      `/containers/${encodeURIComponent(cId)}/logs?stdout=true&stderr=true&tail=${tail}`,
+      'GET',
+      null,
+      6000
+    );
+    const data = typeof rawLogs === 'string' ? rawLogs : JSON.stringify(rawLogs);
+    const cleanLines = data.split('\n').map(l => l.replace(/[\x00-\x1F\x7F-\x9F]/g, '')).filter(Boolean);
+    res.json({ success: true, logs: cleanLines.join('\n') || 'Sin logs disponibles' });
+  } catch (err) {
+    const status = err instanceof DockerUnavailableError ? err.statusCode : 503;
+    sendSafeError(res, status, 'No se pudieron obtener logs del contenedor vía Docker Proxy.', err, 'containers/logs');
   }
 });
 
-app.post(['/api/containers/:id/restart', '/api/docker/containers/:id/restart'], requireAdminAuth, (req, res) => {
+app.post(['/api/containers/:id/restart', '/api/docker/containers/:id/restart'], requireAdminAuth, async (req, res) => {
   const cId = req.params.id;
-  if (!/^[a-zA-Z0-9_\-\.]+$/.test(cId)) {
+  if (!isValidContainerId(cId)) {
     return res.status(400).json({ success: false, error: 'Identificador de contenedor inválido' });
   }
-  const isWindows = process.platform === 'win32';
-  if (!isWindows && fs.existsSync('/var/run/docker.sock')) {
-    const options = {
-      socketPath: '/var/run/docker.sock',
-      path: `/containers/${encodeURIComponent(cId)}/restart`,
-      method: 'POST',
-      headers: { 'Host': 'docker' },
-      timeout: 15000
-    };
-    const r = http.request(options, (resp) => {
-      if (resp.statusCode === 204 || resp.statusCode === 200) {
-        res.json({ success: true, message: `Contenedor ${cId} reiniciado correctamente.` });
-      } else {
-        res.status(resp.statusCode).json({ success: false, error: `Docker retornó código ${resp.statusCode}` });
-      }
-    });
-    r.on('error', err => res.status(500).json({ success: false, error: err.message }));
-    r.end();
-  } else {
+  try {
+    await dockerRequest(`/containers/${encodeURIComponent(cId)}/restart`, 'POST', null, 15000);
+    omniDockerStatsCache = null;
     res.json({ success: true, message: `Contenedor ${cId} reiniciado correctamente.` });
+  } catch (err) {
+    const status = err instanceof DockerUnavailableError ? err.statusCode : 503;
+    const msg = status === 403
+      ? 'Reinicio bloqueado por Docker Socket Proxy (DOCKER_PROXY_ALLOW_POST=0).'
+      : 'No se pudo reiniciar el contenedor vía Docker Proxy.';
+    sendSafeError(res, status, msg, err, 'containers/restart');
   }
 });
 
@@ -1216,41 +1096,47 @@ function tryParseSuricataFastLog(line, id) {
   };
 }
 
-// Function to read last N lines from files safely (combines router.log and suricata fast.log)
-function getLastLogLines(maxLines = 10000) {
+// Async function to read last N lines from files safely (combines router.log and suricata fast.log)
+async function getLastLogLinesAsync(maxLines = 10000) {
   const resultLines = [];
-  
-  // 1. Read Suricata fast.log if exists
-  if (fs.existsSync(SURICATA_LOG_FILE)) {
-    try {
-      const sData = fs.readFileSync(SURICATA_LOG_FILE, 'utf8');
-      const sLines = sData.split(/\r?\n/).filter(l => l.trim().length > 0);
-      resultLines.push(...sLines.slice(-1000));
-    } catch (e) {
+
+  // 1. Read Suricata fast.log if exists (async)
+  try {
+    const sData = await fsp.readFile(SURICATA_LOG_FILE, 'utf8');
+    const sLines = sData.split(/\r?\n/).filter(l => l.trim().length > 0);
+    resultLines.push(...sLines.slice(-1000));
+  } catch (e) {
+    if (e.code !== 'ENOENT') {
       console.error('Error reading suricata log:', e.message);
     }
   }
 
-  // 2. Read router.log
-  if (fs.existsSync(LOG_FILE)) {
-    try {
-      const stats = fs.statSync(LOG_FILE);
-      if (clearOffset < stats.size) {
-        const sizeToRead = stats.size - clearOffset;
-        const actualReadSize = Math.min(sizeToRead, 10 * 1024 * 1024); 
-        const readOffset = stats.size - actualReadSize;
+  // 2. Read router.log (async)
+  let fh = null;
+  try {
+    const stats = await fsp.stat(LOG_FILE);
+    if (clearOffset < stats.size) {
+      const sizeToRead = stats.size - clearOffset;
+      const actualReadSize = Math.min(sizeToRead, 10 * 1024 * 1024);
+      const readOffset = stats.size - actualReadSize;
 
-        const buffer = Buffer.alloc(actualReadSize);
-        const fd = fs.openSync(LOG_FILE, 'r');
-        fs.readSync(fd, buffer, 0, actualReadSize, readOffset);
-        fs.closeSync(fd);
+      const buffer = Buffer.alloc(actualReadSize);
+      fh = await fsp.open(LOG_FILE, 'r');
+      await fh.read(buffer, 0, actualReadSize, readOffset);
+      await fh.close();
+      fh = null;
 
-        const data = buffer.toString('utf8').replace(/\0/g, '');
-        const lines = data.split(/\r?\n/).filter(line => line.trim().length > 0);
-        resultLines.push(...lines.slice(-maxLines));
-      }
-    } catch (err) {
-      console.error('Error reading log file:', err);
+      const data = buffer.toString('utf8').replace(/\0/g, '');
+      const lines = data.split(/\r?\n/).filter(line => line.trim().length > 0);
+      resultLines.push(...lines.slice(-maxLines));
+    }
+  } catch (err) {
+    if (err.code !== 'ENOENT') {
+      console.error('Error reading log file:', err.message);
+    }
+  } finally {
+    if (fh) {
+      try { await fh.close(); } catch (_) {}
     }
   }
 
@@ -1495,48 +1381,55 @@ function parseSyslogLine(rawLine, id) {
   };
 }
 
-// REST Endpoint: Recent logs
-app.get('/api/logs', (req, meRes) => {
-  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 1000, 1), 10000);
-  const rawLines = getLastLogLines(limit);
-  const parsed = rawLines.map((line, idx) => parseSyslogLine(line, idx + 1)).filter(Boolean);
-  meRes.json({ success: true, count: parsed.length, logs: parsed });
+// REST Endpoint: Recent logs (async I/O)
+app.get('/api/logs', async (req, meRes) => {
+  try {
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 1000, 1), 10000);
+    const rawLines = await getLastLogLinesAsync(limit);
+    const parsed = rawLines.map((line, idx) => parseSyslogLine(line, idx + 1)).filter(Boolean);
+    meRes.json({ success: true, count: parsed.length, logs: parsed });
+  } catch (err) {
+    sendSafeError(meRes, 500, 'Error leyendo registros recientes.', err, 'api/logs');
+  }
 });
 
-// REST Endpoint: Stats summary
-app.get('/api/stats', (req, meRes) => {
-  const rawLines = getLastLogLines(1000);
-  const parsed = rawLines.map((line, idx) => parseSyslogLine(line, idx + 1)).filter(Boolean);
-  
-  const stats = {
-    total: parsed.length,
-    firewall: parsed.filter(l => l.severity === 'firewall').length,
-    dhcp: parsed.filter(l => l.severity === 'dhcp').length,
-    warning: parsed.filter(l => l.severity === 'warning').length,
-    error: parsed.filter(l => l.severity === 'error' || l.severity === 'critical').length,
-    hosts: [...new Set(parsed.map(l => l.host))]
-  };
-  
-  meRes.json({ success: true, stats });
+// REST Endpoint: Stats summary (async I/O)
+app.get('/api/stats', async (req, meRes) => {
+  try {
+    const rawLines = await getLastLogLinesAsync(1000);
+    const parsed = rawLines.map((line, idx) => parseSyslogLine(line, idx + 1)).filter(Boolean);
+
+    const stats = {
+      total: parsed.length,
+      firewall: parsed.filter(l => l.severity === 'firewall').length,
+      dhcp: parsed.filter(l => l.severity === 'dhcp').length,
+      warning: parsed.filter(l => l.severity === 'warning').length,
+      error: parsed.filter(l => l.severity === 'error' || l.severity === 'critical').length,
+      hosts: [...new Set(parsed.map(l => l.host))]
+    };
+
+    meRes.json({ success: true, stats });
+  } catch (err) {
+    sendSafeError(meRes, 500, 'Error calculando estadísticas.', err, 'api/stats');
+  }
 });
 
 // REST Endpoint: Historical Search (MongoDB)
 app.get('/api/history', async (req, res) => {
   if (!logsCollection) {
-    return res.status(500).json({ success: false, error: 'MongoDB no conectado' });
+    return res.status(503).json({ success: false, error: 'MongoDB no conectado' });
   }
   try {
     const { from, to, q } = req.query;
     let filter = {};
-    
+
     if (from || to) {
       filter.createdAt = {};
       if (from) filter.createdAt.$gte = new Date(from);
       if (to) filter.createdAt.$lte = new Date(to);
     }
-    
+
     if (q) {
-      // Mitigación NoSQL Injection / ReDoS: sanitizar caracteres especiales de regex y limitar longitud
       const safeQ = String(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').trim().slice(0, 100);
       if (safeQ) {
         filter.$or = [
@@ -1546,24 +1439,25 @@ app.get('/api/history', async (req, res) => {
         ];
       }
     }
-    
+
     const results = await logsCollection.find(filter).sort({ createdAt: -1 }).limit(1000).toArray();
     res.json({ success: true, count: results.length, logs: results });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendSafeError(res, 500, 'Error consultando el histórico en MongoDB.', err, 'api/history');
   }
 });
 
-// REST Endpoint: Clear active log file
-app.post('/api/logs/clear', requireAdminAuth, (req, meRes) => {
+// REST Endpoint: Clear active log file (async)
+app.post('/api/logs/clear', requireAdminAuth, async (req, meRes) => {
   try {
-    if (fs.existsSync(LOG_FILE)) {
-      // Physical truncate since we now have RW access
-      fs.truncateSync(LOG_FILE, 0);
+    try {
+      await fsp.truncate(LOG_FILE, 0);
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e;
     }
     filePosition = 0;
     clearOffset = 0;
-    
+
     const clearMsg = JSON.stringify({ type: 'sys_clear_panel' });
     wss.clients.forEach(client => {
       if (client.readyState === WebSocket.OPEN) {
@@ -1573,7 +1467,7 @@ app.post('/api/logs/clear', requireAdminAuth, (req, meRes) => {
 
     meRes.json({ success: true, message: 'Logs cleared successfully' });
   } catch (err) {
-    meRes.status(500).json({ success: false, error: err.message });
+    sendSafeError(meRes, 500, 'No se pudo vaciar el archivo de logs.', err, 'api/logs/clear');
   }
 });
 
@@ -1608,43 +1502,34 @@ function isDuplicateSyslogEvent(parsed) {
   return false;
 }
 
-// File tailing logic using polling
+// Async file tailing logic for router.log
 let filePosition = 0;
-if (fs.existsSync(LOG_FILE)) {
-  try {
-    filePosition = fs.statSync(LOG_FILE).size;
-  } catch (e) {}
-}
+let isTailingRouter = false;
+fsp.stat(LOG_FILE).then(st => { filePosition = st.size; }).catch(() => {});
 
-setInterval(() => {
-  if (!fs.existsSync(LOG_FILE)) return;
+setInterval(async () => {
+  if (isTailingRouter) return;
+  isTailingRouter = true;
+  let fh = null;
   try {
-    const stats = fs.statSync(LOG_FILE);
-    
+    const stats = await fsp.stat(LOG_FILE);
+
     if (stats.size < filePosition) {
-      // File was rotated
       filePosition = 0;
       clearOffset = 0;
     }
 
     if (stats.size > filePosition) {
-      // Read chunks of max 64KB to avoid crashing on huge files
-      let bufferSize = stats.size - filePosition;
-      if (bufferSize > 65536) {
-        bufferSize = 65536; 
-      }
-      
+      let bufferSize = Math.min(stats.size - filePosition, 65536);
       const buffer = Buffer.alloc(bufferSize);
-      
-      const fd = fs.openSync(LOG_FILE, 'r');
-      const bytesRead = fs.readSync(fd, buffer, 0, bufferSize, filePosition);
-      fs.closeSync(fd);
+      fh = await fsp.open(LOG_FILE, 'r');
+      const { bytesRead } = await fh.read(buffer, 0, bufferSize, filePosition);
+      await fh.close();
+      fh = null;
 
       if (bytesRead > 0) {
         filePosition += bytesRead;
-        const chunk = buffer.toString('utf8', 0, bytesRead);
-        const cleanChunk = chunk.replace(/\0/g, '');
-
+        const cleanChunk = buffer.toString('utf8', 0, bytesRead).replace(/\0/g, '');
         if (cleanChunk.length > 0) {
           const lines = cleanChunk.split(/\r?\n/);
           for (const line of lines) {
@@ -1653,12 +1538,8 @@ setInterval(() => {
               const parsed = parseSyslogLine(trimmed);
               if (parsed && !isDuplicateSyslogEvent(parsed)) {
                 broadcastLog(parsed);
-                // Also insert into MongoDB
                 if (logsCollection) {
-                  // Add valid createdAt for TTL index
-                  const parsedDt = new Date(parsed.timestamp);
-                  parsed.createdAt = !isNaN(parsedDt.getTime()) ? parsedDt : new Date();
-                  // Remove the transient 'id' since Mongo provides _id
+                  parsed.createdAt = parseSuricataTimestamp(parsed.timestamp);
                   const { id, ...mongoDoc } = parsed;
                   logsCollection.insertOne(mongoDoc).catch(err => console.error('DB Insert Error:', err.message));
                 }
@@ -1669,36 +1550,38 @@ setInterval(() => {
       }
     }
   } catch (err) {
-    console.error('File tailing check error:', err.message);
+    if (err.code !== 'ENOENT') {
+      console.error('File tailing check error:', err.message);
+    }
+  } finally {
+    if (fh) { try { await fh.close(); } catch (_) {} }
+    isTailingRouter = false;
   }
 }, 500);
 
-// Suricata IDS fast.log tailing logic
+// Async Suricata IDS fast.log tailing logic (con parseo válido de fecha para índice TTL)
 let suriFilePosition = 0;
-if (fs.existsSync(SURICATA_LOG_FILE)) {
-  try {
-    const sStat = fs.statSync(SURICATA_LOG_FILE);
-    suriFilePosition = Math.max(0, sStat.size - 65536);
-  } catch (e) {}
-}
+let isTailingSuricata = false;
+fsp.stat(SURICATA_LOG_FILE).then(st => { suriFilePosition = Math.max(0, st.size - 65536); }).catch(() => {});
 
-setInterval(() => {
-  if (!fs.existsSync(SURICATA_LOG_FILE)) return;
+setInterval(async () => {
+  if (isTailingSuricata) return;
+  isTailingSuricata = true;
+  let fh = null;
   try {
-    const stats = fs.statSync(SURICATA_LOG_FILE);
-    
+    const stats = await fsp.stat(SURICATA_LOG_FILE);
+
     if (stats.size < suriFilePosition) {
       suriFilePosition = 0;
     }
 
     if (stats.size > suriFilePosition) {
-      let bufferSize = stats.size - suriFilePosition;
-      if (bufferSize > 65536) bufferSize = 65536;
-      
+      const bufferSize = Math.min(stats.size - suriFilePosition, 65536);
       const buffer = Buffer.alloc(bufferSize);
-      const fd = fs.openSync(SURICATA_LOG_FILE, 'r');
-      const bytesRead = fs.readSync(fd, buffer, 0, bufferSize, suriFilePosition);
-      fs.closeSync(fd);
+      fh = await fsp.open(SURICATA_LOG_FILE, 'r');
+      const { bytesRead } = await fh.read(buffer, 0, bufferSize, suriFilePosition);
+      await fh.close();
+      fh = null;
 
       if (bytesRead > 0) {
         suriFilePosition += bytesRead;
@@ -1711,7 +1594,7 @@ setInterval(() => {
             if (parsed) {
               broadcastLog(parsed);
               if (logsCollection) {
-                parsed.createdAt = new Date(parsed.timestamp);
+                parsed.createdAt = parseSuricataTimestamp(parsed.timestamp);
                 const { id, ...mongoDoc } = parsed;
                 logsCollection.insertOne(mongoDoc).catch(err => console.error('DB Insert Error (Suricata):', err.message));
               }
@@ -1721,61 +1604,54 @@ setInterval(() => {
       }
     }
   } catch (err) {
-    // Silent catch for locked / rotating suricata log
+    // Silent catch for missing / rotating suricata log
+  } finally {
+    if (fh) { try { await fh.close(); } catch (_) {} }
+    isTailingSuricata = false;
   }
 }, 500);
 
-// Daily Log Rotation Logic based on Settings
+// Daily Log Rotation Logic based on Settings (async I/O)
 let lastRotatedDate = null;
+let isRotatingLogs = false;
 
-setInterval(() => {
-  if (!appSettings.enableRotation || !appSettings.rotationTime) return;
-  
+setInterval(async () => {
+  if (isRotatingLogs || !appSettings.enableRotation || !appSettings.rotationTime) return;
+
   const now = new Date();
   const [rotHour, rotMin] = appSettings.rotationTime.split(':').map(Number);
-  
-  // Create a date string to ensure we only rotate once per day
   const currentDateStr = now.toISOString().split('T')[0];
-  
-  // Check if current time is past the rotation time
   const currentMinutes = now.getHours() * 60 + now.getMinutes();
   const targetMinutes = rotHour * 60 + rotMin;
-  
+
   if (currentMinutes >= targetMinutes && lastRotatedDate !== currentDateStr) {
+    isRotatingLogs = true;
     try {
-      if (fs.existsSync(LOG_FILE)) {
-        const archivePath = path.join(path.dirname(LOG_FILE), `router-${currentDateStr}.log`);
-        
-        // Copy the current logs to the archive file
-        fs.copyFileSync(LOG_FILE, archivePath);
-        
-        // Truncate the active log file back to 0 bytes
-        fs.truncateSync(LOG_FILE, 0);
-        
-        // Reset pointers
-        filePosition = 0;
-        clearOffset = 0;
-        
-        // Mark as rotated for today
-        lastRotatedDate = currentDateStr;
-        
-        // Tell all web clients to clear their screens
-        const clearMsg = JSON.stringify({ type: 'sys_clear_panel' });
-        wss.clients.forEach(client => {
-          if (client.readyState === WebSocket.OPEN) {
-            client.send(clearMsg);
-          }
-        });
-        
-        console.log(`[Rotation] Logs archived to ${archivePath} and panel reset.`);
-      }
+      await fsp.access(LOG_FILE);
+      const archivePath = path.join(path.dirname(LOG_FILE), `router-${currentDateStr}.log`);
+      await fsp.copyFile(LOG_FILE, archivePath);
+      await fsp.truncate(LOG_FILE, 0);
+      filePosition = 0;
+      clearOffset = 0;
+      lastRotatedDate = currentDateStr;
+
+      const clearMsg = JSON.stringify({ type: 'sys_clear_panel' });
+      wss.clients.forEach(client => {
+        if (client.readyState === WebSocket.OPEN) {
+          client.send(clearMsg);
+        }
+      });
+
+      console.log(`[Rotation] Logs archived to ${archivePath} and panel reset.`);
     } catch (err) {
-      console.error('[Rotation] Failed to rotate logs:', err);
+      if (err.code !== 'ENOENT') {
+        console.error('[Rotation] Failed to rotate logs:', err.message);
+      }
+    } finally {
+      isRotatingLogs = false;
     }
   }
-  
-  // If the day changes and we are before the target time, reset the flag (handled naturally by currentDateStr changing, but we only rotate if currentMinutes >= targetMinutes)
-}, 5000); // Check every 5 seconds
+}, 5000);
 
 server.listen(PORT, () => {
   console.log(`=======================================================`);
