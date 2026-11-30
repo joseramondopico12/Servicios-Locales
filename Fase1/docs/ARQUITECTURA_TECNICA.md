@@ -33,14 +33,14 @@ Este documento detalla la arquitectura técnica, especificación de contenedores
 
 ## 1. Visión General de la Infraestructura
 
-El entorno de la **Fase 1** está orquestado mediante **Docker Compose v2** sobre una red virtual aislada de tipo puente (*bridge network*) denominada `servicios_net`. Integra 8 contenedores especializados con principios de separación de responsabilidades, mínimo privilegio, cuotas de hardware asignadas y monitoreo continuo de disponibilidad:
+El entorno de la **Fase 1 (v1.1)** está orquestado mediante **Docker Compose v2** sobre dos redes virtuales aisladas (`servicios_net` y `docker_proxy_net` interna). Integra los 6 servicios funcionales principales junto con `reverse-proxy` (Caddy TLS) y `docker-socket-proxy` (mínimo privilegio), más el sidecar bajo demanda `suricata-updater` (se retiraron `domo-hub` y `cve-radar` del stack):
 
-- **Frontend & Orquestación:** Microservicios en Node.js 18/20 LTS con Express, WebSockets (`ws`) y dashboards SPA en Vanilla HTML5/CSS3/JavaScript con tipografías Inter y JetBrains Mono, optimizados con un diseño ultra-responsivo para pantallas móviles, tablets, ordenadores de escritorio y pantallas de pared 4K / TV (Modo NOC).
-- **Seguridad Perimetral & SIEM:** Syslog-ng Open Source Edition (RFC5424), sonda de detección de intrusiones Suricata IDS en modo streaming TZSP, decodificador GeoIP para geolocalización de ataques y protecciones anti-fuerza bruta.
-- **Domótica & IoT:** Driver de ingeniería inversa Tapo KLAP (cifrado local de capa de transporte sin dependencia de servidores cloud externos).
-- **Inteligencia de Amenazas:** Integración directa con los catálogos en tiempo real de **CISA KEV** y **GitHub Security Advisories API**, con un sintetizador de lenguaje natural para Siri / Atajos de iOS.
-- **Base de Datos Central:** MongoDB 6.0 Enterprise/Community con indexación temporal automática (TTL a 90 días) para prevenir el llenado de disco.
-- **Sondas de Salud Estandarizadas:** Endpoints nativos `/api/health` supervisados por políticas de healthcheck en Docker Compose.
+- **Reverse Proxy TLS Local (`reverse-proxy`):** Caddy `2.8.4-alpine` terminando HTTPS (`:443` Dashboard, `:8443` OmniVision) con `tls internal` y `Strict-Transport-Security`.
+- **Aislamiento Docker (`docker-socket-proxy`):** `tecnativa/docker-socket-proxy:0.3.2` con `EXEC=0`, `BUILD=0`, `IMAGES=0` en red interna `docker_proxy_net`.
+- **Frontend & Orquestación:** Microservicios Node.js `20.18.1-alpine` (`USER node`, puertos internos no privilegiados `3000` y `8080`) con módulos compartidos en `Fase1/shared/`, cookies `HttpOnly; SameSite=Strict; Secure` y revocación por `tokenVersion`.
+- **Seguridad Perimetral & SIEM:** Syslog-ng `4.8.0` (RFC5424, permisos de grupo `1000`/`0660`), sonda Suricata IDS `7.0.7` (TZSP UDP `:37008`) y sidecar `suricata-updater`.
+- **Base de Datos Central:** MongoDB `6.0.19` con índice TTL a 90 días y copias de seguridad reales `.tar.gz` verificadas con cabecera gzip (`1f 8b`).
+- **Sondas de Salud Estandarizadas:** Todos los contenedores incluyen `healthcheck` supervisado por Docker Compose.
 
 ---
 
@@ -48,17 +48,17 @@ El entorno de la **Fase 1** está orquestado mediante **Docker Compose v2** sobr
 
 | Contenedor | Puerto Host | Puerto Contenedor | Protocolo | Servicio / Función | Visibilidad | Sonda de Salud (Healthcheck) |
 | :--- | :---: | :---: | :---: | :--- | :--- | :--- |
-| `dashboard` | **`80`** | `80` | TCP / HTTP | JRDB Central Operations Hub | LAN / Host | `GET http://127.0.0.1:80/api/health` |
-| `syslog-engine` | **`514`** | `514` | UDP & TCP | Ingesta Syslog-ng (MikroTik RouterOS) | Red LAN | *Supervisión por daemon* |
-| `omnivision-ui` | **`8080`** | `80` | TCP / HTTP / WS | OmniVision SIEM, Logs & Alertas IDS | LAN / Host | `GET http://127.0.0.1:80/api/health` |
-| `suricata-ids` | **`37008`** | `37008` | UDP | Ingesta TZSP Streaming desde Router | Red LAN | *Supervisión por proceso IDS* |
+| `reverse-proxy` | **`80`, `443`, `8443`** | `80`, `443`, `8443` | HTTPS / WSS | Terminación TLS local (Dashboard `:443`, OmniVision `:8443`) | LAN / Host | `caddy version` |
+| `docker-socket-proxy` | *Ninguno* | `2375` | HTTP interno | Proxy mínimo privilegio (`EXEC=0`) sobre `/var/run/docker.sock` | `docker_proxy_net` | `GET http://127.0.0.1:2375/_ping` |
+| `dashboard` | *vía Caddy `:443`* | `3000` | HTTP interno | JRDB Central Operations Hub (`USER node`) | Interno (`servicios_net`) | `GET http://127.0.0.1:3000/api/health` |
+| `syslog-engine` | **`514`** | `514` | UDP & TCP | Ingesta Syslog-ng (MikroTik RouterOS) | Red LAN | `syslog-ng-ctl stats` |
+| `omnivision-ui` | *vía Caddy `:8443`* | `8080` | HTTP / WS interno | OmniVision SIEM, Logs & Alertas IDS (`USER node`) | Interno (`servicios_net`) | `GET http://127.0.0.1:8080/api/health` |
+| `suricata-ids` | **`37008`** | `37008` | UDP | Ingesta TZSP Streaming desde Router | Red LAN | `pidof suricata` |
 | `db` | *Ninguno* | `27017` | TCP / Mongo | MongoDB Core Persistence Engine | Interno (`servicios_net`) | `mongosh --eval "db.adminCommand('ping')"` |
-| `domo-hub` | **`8085`** | `80` | TCP / HTTP | DomoHub Tapo Smart Home Hub | LAN / Host | `GET http://127.0.0.1:80/api/health` |
-| `cve-radar` | **`8086`** | `80` | TCP / HTTP | VulnRadar & Endpoint Atajos Siri | LAN / Host | `GET http://127.0.0.1:80/api/health` |
-| `stremio-server` | **`11470`** | `11470` | TCP / HTTP | Stremio Local Torrent & Media Engine | LAN / Host | *Escucha TCP HTTP en 11470* |
+| `stremio-server` | **`11470`** | `11470` | TCP / HTTP | Stremio Local Torrent & Media Engine | LAN / Host | `GET http://127.0.0.1:11470/stats.json` |
 
 > [!NOTE]
-> El puerto `27017` de MongoDB **no está expuesto al host** por razones de seguridad perimetral. Solo los contenedores pertenecientes a la red interna `servicios_net` pueden comunicarse con él utilizando el nombre de host `DB:27017`.
+> El puerto `27017` de MongoDB y el puerto `2375` de `docker-socket-proxy` **no están expuestos al host**. Ningún contenedor web monta `/var/run/docker.sock` directamente.
 
 ---
 
@@ -68,33 +68,32 @@ El entorno de la **Fase 1** está orquestado mediante **Docker Compose v2** sobr
 
 ```mermaid
 graph TB
-    subgraph LAN["Red de Área Local (LAN 192.168.250.0/24)"]
+    subgraph LAN["Red de Área Local (LAN 192.168.1.0/24)"]
         UserBrowser["Navegador Web / Wallboard NOC (PC / Tablet / TV)"]
-        MikroTik["Router MikroTik (192.168.250.1)"]
-        AppleDevice["iPhone / Siri (Atajos de Voz iOS)"]
-        TapoDevices["Dispositivos Tapo (L530 / P100 / P110)"]
+        MikroTik["Router MikroTik (192.168.1.1)"]
     end
 
-    subgraph Host["Equipo Host (Photon OS / Linux 192.168.250.118)"]
+    subgraph Host["Equipo Host Linux / Docker"]
         subgraph BridgeNet["Red Virtual Docker (servicios_net)"]
-            
-            subgraph WebServices["Servicios Web, Dashboards & Hubs"]
-                Dashboard["dashboard (Puerto 80)<br/>Operations Hub & Host Monitor<br/><i>/api/health</i>"]
-                Omnivision["omnivision-ui (Puerto 8080)<br/>SIEM, Syslog UI & Alertas IDS<br/><i>/api/health</i>"]
-                DomoHub["domo-hub (Puerto 8085)<br/>KLAP Local Engine<br/><i>/api/health</i>"]
-                CVERadar["cve-radar (Puerto 8086)<br/>Vulnerability Radar & Siri Engine<br/><i>/api/health</i>"]
-                Stremio["stremio-server (Puerto 11470)<br/>Streaming Node"]
+            subgraph Edge["Borde TLS"]
+                Caddy["reverse-proxy (Caddy)<br/>HTTPS :443 & :8443"]
             end
-
+            subgraph WebServices["Servicios Web (USER node)"]
+                Dashboard["dashboard (:3000)<br/>Operations Hub & Host Monitor<br/><i>/api/health</i>"]
+                Omnivision["omnivision-ui (:8080)<br/>SIEM, Syslog UI & Alertas IDS<br/><i>/api/health</i>"]
+                Stremio["stremio-server (:11470)<br/>Streaming Node"]
+            end
             subgraph Ingestion["Motores de Ingesta y Detección"]
-                SyslogNG["syslog-engine (Puerto 514 UDP/TCP)<br/>syslog-ng:latest"]
-                Suricata["suricata-ids (Puerto 37008 UDP)<br/>Suricata IDS (TZSP Sniffer)"]
+                SyslogNG["syslog-engine (:514 UDP/TCP)<br/>syslog-ng:4.8.0"]
+                Suricata["suricata-ids (:37008 UDP)<br/>Suricata 7.0.7 (TZSP)"]
             end
-
             subgraph Database["Capa de Persistencia Interna"]
-                MongoDB[("db (MongoDB 6.0)<br/>Puerto interno 27017<br/><i>TTL Index: 90 días</i>")]
+                MongoDB[("db (MongoDB 6.0.19)<br/>Puerto interno 27017<br/><i>TTL Index: 90 días</i>")]
             end
+        end
 
+        subgraph ProxyNet["Red Interna Aislada (docker_proxy_net)"]
+            SockProxy["docker-socket-proxy:0.3.2<br/>EXEC=0 · :2375"]
         end
 
         subgraph HostSockets["Interfaces del Sistema Host"]
@@ -103,18 +102,17 @@ graph TB
         end
     end
 
-    %% Conexiones de usuario
-    UserBrowser -->|HTTP :80| Dashboard
-    UserBrowser -->|HTTP :8080 & WS| Omnivision
-    UserBrowser -->|HTTP :8085| DomoHub
-    UserBrowser -->|HTTP :8086| CVERadar
+    UserBrowser -->|HTTPS :443| Caddy
+    UserBrowser -->|HTTPS/WSS :8443| Caddy
+    Caddy --> Dashboard
+    Caddy --> Omnivision
     UserBrowser -->|HTTP :11470| Stremio
 
-    %% Telemetría de host
-    Dashboard -.->|Lectura de métricas CPU/RAM/Disk| HostProc
-    Dashboard -.->|Docker API Gestión / Logs| DockerSock
+    Dashboard -.->|Lectura CPU/RAM/Disk| HostProc
+    Dashboard -.->|Docker API segura| SockProxy
+    Omnivision -.->|Docker API segura| SockProxy
+    SockProxy -.->|Único acceso controlado| DockerSock
 
-    %% Ingesta MikroTik
     MikroTik -->|Syslog RFC5424 UDP/TCP 514| SyslogNG
     MikroTik -->|TZSP Stream UDP 37008| Suricata
 

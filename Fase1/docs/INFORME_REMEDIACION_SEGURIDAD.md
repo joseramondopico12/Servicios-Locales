@@ -1,13 +1,20 @@
-# Informe de Auditoría y Remediación de Seguridad (Fase 1 - v1.0)
-**Host de Despliegue:** `192.168.250.127`  
-**Fecha:** 12 de Noviembre de 2026  
-**Auditorías Evaluadas:**
-1. *Informe de Auditoría Interna de Red (Blue Team)* (`Informe_BlueTeam_Auditoria_20261112_115001.pdf`)
-2. *Informe Ejecutivo de Exposición y Red Team* (`Informe_RedTeam_Auditoria_20261112_121853.pdf`)
+# Informe de Auditoría y Remediación de Seguridad (Fase 1 & Fase 2 - v1.1)
+**Fecha de actualización:** 30 de Noviembre de 2026 (Rama `v1.1` — Issue `#1`)
+**Alcance vigente:** Stack Fase 1 (`reverse-proxy`, `docker-socket-proxy`, `dashboard`, `omnivision-ui`, `syslog-engine`, `suricata-ids`, `suricata-updater`, `db`, `stremio-server`; servicios heredados `domo-hub` y `cve-radar` retirados) y Stack Fase 2 (`wazuh.indexer`, `wazuh.manager`, `wazuh.dashboard`, `n8n`, `telegram-poller`).
+
+## 0. Remediaciones Incorporadas en v1.1 (Auditoría 2026-11-30)
+
+- **Aislamiento Docker:** Retirado `/var/run/docker.sock` de `dashboard` y `omnivision-ui`; sustituido por `tecnativa/docker-socket-proxy:0.3.2` (`EXEC=0`) en red interna y sidecar `suricata-updater`.
+- **Backup real de MongoDB:** `POST /api/database/backup` vuelca colecciones reales de `omnivision` en `.tar.gz` verificando cabecera gzip (`1f 8b`), sin `docker exec` ni `mockMeta`.
+- **TLS local, Cookies `HttpOnly` y Revocación:** Añadido Caddy (`:443`/`:8443`) con HSTS, migración de `localStorage`/`?token=` a cookies `HttpOnly; SameSite=Strict; Secure`, `tokenVersion` revocable y tickets efímeros para WS/exportaciones.
+- **Anti-XSS y UI/UX:** Eliminados `onclick` inline, validado esquema `http:`/`https:`, SRI en `chart.js@4.4.6`, formularios con `minlength="12"`, modales/toasts propios, banner `#idsAlertBanner` activo y filtro estructurado `clave=valor`.
+- **Anti-SSRF y RBAC:** Unificados `/api/remote` y `/api/system/remote` bajo admin con `dns.lookup` + bloqueo de IPv6 mapeado (`::ffff:`) y allowlist `REMOTE_ALLOWED_HOSTS`.
+- **Permisos y E/S Async:** Puertos internos no privilegiados (`3000`/`8080`) para `USER node`, `omnivision-settings.json` en `/app/data`, `syslog-ng.conf` con grupo `1000`/`0660`, corrección `Invalid Date` en Suricata `fast.log` y lectura/tailing asíncrono con `fs.promises`.
+- **Hardening Fase 2:** Eliminadas credenciales fijas en `opensearch_dashboards.yml` y `<cluster><key>` en `wazuh_manager.conf`, activada verificación TLS y `cookie.secure: true`, eliminada colisión de reglas Wazuh (`100060`–`100083`), añadido `cap_drop: [ALL]`, fijado `node:20.18.1-alpine` y endurecido `telegram-poller` a modo *fail-closed*.
 
 ---
 
-## 1. Resumen Ejecutivo del Diagnóstico Inicial
+## 1. Histórico de Diagnóstico Inicial (v1.0)
 
 | Vector / Control Evaluado | Diagnóstico Previo (Auditorías) | Nivel de Riesgo | Estado Post-Remediación |
 | :--- | :--- | :---: | :---: |
