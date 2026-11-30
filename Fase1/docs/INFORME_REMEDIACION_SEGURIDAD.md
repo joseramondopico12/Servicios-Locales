@@ -4,7 +4,7 @@
 
 ## 0. Remediaciones Incorporadas en v1.1 (Auditoría 2026-11-30)
 
-- **Aislamiento Docker:** Retirado `/var/run/docker.sock` de `dashboard` y `omnivision-ui`; sustituido por `tecnativa/docker-socket-proxy:0.3.2` (`EXEC=0`) en red interna y sidecar `suricata-updater`.
+- **Aislamiento Docker:** Retirado `/var/run/docker.sock` de `dashboard` y `omnivision-ui`; sustituido por `tecnativa/docker-socket-proxy:v0.5.0` (`EXEC=0`) en red interna y sidecar `suricata-updater`.
 - **Backup real de MongoDB:** `POST /api/database/backup` vuelca colecciones reales de `omnivision` en `.tar.gz` verificando cabecera gzip (`1f 8b`), sin `docker exec` ni `mockMeta`.
 - **TLS local, Cookies `HttpOnly` y Revocación:** Añadido Caddy (`:443`/`:8443`) con HSTS, migración de `localStorage`/`?token=` a cookies `HttpOnly; SameSite=Strict; Secure`, `tokenVersion` revocable y tickets efímeros para WS/exportaciones.
 - **Anti-XSS y UI/UX:** Eliminados `onclick` inline, validado esquema `http:`/`https:`, SRI en `chart.js@4.4.6`, formularios con `minlength="12"`, modales/toasts propios, banner `#idsAlertBanner` activo y filtro estructurado `clave=valor`.

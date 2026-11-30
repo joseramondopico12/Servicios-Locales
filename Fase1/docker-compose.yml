@@ -9,7 +9,7 @@ services:
   # DOCKER SOCKET PROXY DE MÍNIMOS PRIVILEGIOS (AISLA /var/run/docker.sock)
   # -------------------------------------------------------------------------
   docker-socket-proxy:
-    image: tecnativa/docker-socket-proxy:0.3.2
+    image: tecnativa/docker-socket-proxy:v0.5.0
     container_name: Docker_Socket_Proxy
     restart: unless-stopped
     security_opt:
