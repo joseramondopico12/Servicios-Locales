@@ -20,6 +20,14 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETUID
+      - SETGID
+      - IPC_LOCK
     ports:
       - "${WAZUH_INDEXER_BIND_HOST:-127.0.0.1}:9200:9200"
     environment:
@@ -61,6 +69,17 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
+      - NET_BIND_SERVICE
+      - SYS_CHROOT
+      - KILL
     depends_on:
       wazuh.indexer:
         condition: service_healthy
@@ -114,6 +133,13 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETUID
+      - SETGID
     depends_on:
       wazuh.indexer:
         condition: service_healthy
@@ -127,6 +153,8 @@ services:
       - INDEXER_PASSWORD=${WAZUH_INDEXER_PASSWORD:?Define WAZUH_INDEXER_PASSWORD en .env}
       - WAZUH_API_URL=https://wazuh.manager
       - OPENSEARCH_URLS=https://wazuh.indexer:9200
+      - OPENSEARCH_USERNAME=${DASHBOARD_USERNAME:-kibanaserver}
+      - OPENSEARCH_PASSWORD=${DASHBOARD_PASSWORD:?Define DASHBOARD_PASSWORD en .env}
       - DASHBOARD_USERNAME=${DASHBOARD_USERNAME:-kibanaserver}
       - DASHBOARD_PASSWORD=${DASHBOARD_PASSWORD:?Define DASHBOARD_PASSWORD en .env}
       - API_USERNAME=${WAZUH_API_USER:-wazuh-wui}
@@ -156,14 +184,16 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
     ports:
       - "127.0.0.1:${N8N_PORT:-5678}:5678"
     environment:
-      - N8N_HOST=${N8N_HOST:-localhost}
+      - N8N_HOST=${N8N_HOST:-127.0.0.1}
       - N8N_PORT=5678
       - N8N_PROTOCOL=${N8N_PROTOCOL:-http}
-      - WEBHOOK_URL=${N8N_WEBHOOK_URL:-http://wazuh_n8n:5678/}
-      - N8N_SECURE_COOKIE=${N8N_SECURE_COOKIE:-false}
+      - WEBHOOK_URL=${N8N_WEBHOOK_URL:-http://127.0.0.1:5678/}
+      - N8N_SECURE_COOKIE=${N8N_SECURE_COOKIE:-true}
       - GENERIC_TIMEZONE=${TZ:-Europe/Madrid}
       - TZ=${TZ:-Europe/Madrid}
       - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
@@ -196,7 +226,7 @@ services:
   # Arranque: docker compose --profile telegram-local up -d
   # ---------------------------------------------------------------------------
   telegram-poller:
-    image: node:20-alpine
+    image: node:20.18.1-alpine
     container_name: wazuh_telegram_poller
     profiles: ["telegram-local"]
     restart: unless-stopped

@@ -1,8 +1,9 @@
 // =============================================================================
-// TELEGRAM LOCAL LONG-POLLING BRIDGE PARA N8N (CERO EXPOSICIÓN A INTERNET)
+// TELEGRAM LOCAL LONG-POLLING BRIDGE PARA N8N (FAIL-CLOSED, CERO EXPOSICIÓN)
 // =============================================================================
 // Hace long-polling saliente contra la API de Telegram (getUpdates) y reenvía
-// los mensajes a n8n únicamente por la red interna de Docker.
+// los mensajes a n8n únicamente por la red interna de Docker, exigiendo lista
+// blanca de chat IDs y secreto de webhook.
 
 const TOKEN = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
 const TARGET_URL = (process.env.N8N_WEBHOOK_TARGET || "http://wazuh_n8n:5678/webhook/telegram-bot").trim();
@@ -14,8 +15,17 @@ const ALLOWED_IDS = new Set(
     .filter(Boolean)
 );
 
+// Modo fail-closed obligatorio: no arrancar sin token, allowlist y secreto webhook
 if (!TOKEN) {
-  console.error("[telegram-poller] Error: define TELEGRAM_BOT_TOKEN en .env");
+  console.error("[telegram-poller] Error fatal: define TELEGRAM_BOT_TOKEN en .env");
+  process.exit(1);
+}
+if (ALLOWED_IDS.size === 0) {
+  console.error("[telegram-poller] Error fatal (fail-closed): define TELEGRAM_ALLOWED_CHAT_IDS en .env");
+  process.exit(1);
+}
+if (!WEBHOOK_SECRET || WEBHOOK_SECRET.length < 16) {
+  console.error("[telegram-poller] Error fatal (fail-closed): define TELEGRAM_WEBHOOK_SECRET (mínimo 16 caracteres) en .env");
   process.exit(1);
 }
 
@@ -26,7 +36,7 @@ let backoffMs = 2000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function isAllowed(update) {
-  if (ALLOWED_IDS.size === 0) return true;
+  if (ALLOWED_IDS.size === 0) return false;
   const msg = update.message || update.edited_message || update.callback_query?.message;
   const chatId = msg?.chat?.id != null ? String(msg.chat.id) : "";
   const fromId = (update.message?.from?.id ?? update.callback_query?.from?.id) != null
@@ -44,14 +54,14 @@ async function clearWebhook() {
   if (!res.ok) {
     throw new Error(`deleteWebhook HTTP ${res.status}`);
   }
-  console.log("[telegram-poller] Webhook limpiado; iniciando long-polling local...");
+  console.log("[telegram-poller] Webhook limpiado; iniciando long-polling local (modo fail-closed)...");
 }
 
 async function forwardToN8n(update) {
-  const headers = { "Content-Type": "application/json" };
-  if (WEBHOOK_SECRET) {
-    headers["X-Webhook-Secret"] = WEBHOOK_SECRET;
-  }
+  const headers = {
+    "Content-Type": "application/json",
+    "X-Webhook-Secret": WEBHOOK_SECRET,
+  };
   const res = await fetch(TARGET_URL, {
     method: "POST",
     headers,
