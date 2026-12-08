@@ -1,11 +1,11 @@
 {
-  "name": "mikrovision-syslog-ui",
-  "version": "1.0.0",
-  "description": "MikroVision Syslog Real-Time Visualizer for MikroTik RouterOS",
+  "name": "mikrovigia",
+  "version": "1.3.3",
+  "description": "MikroVigia - Visual Syslog, Device Inventory & Traffic Flow Center for MikroTik RouterOS",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test ../shared/tests/*.test.js"
+    "test": "node --test"
   },
   "dependencies": {
     "cors": "^2.8.5",
