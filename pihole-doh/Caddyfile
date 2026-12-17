@@ -1,0 +1,9 @@
+{
+    default_sni {$HOST_IP}
+}
+
+{$PIHOLE_DOMAIN}, {$HOST_IP} {
+    tls internal
+    redir / /admin/ 308
+    reverse_proxy pihole:80
+}
