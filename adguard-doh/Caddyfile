@@ -1,0 +1,19 @@
+{
+    default_sni {$HOST_IP}
+}
+
+{$ADGUARD_DOMAIN}, {$HOST_IP} {
+    tls internal
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+    # En el primer arranque AdGuard Home escucha en :3000 (asistente inicial).
+    # Tras completar el asistente (dejando la web en :80), Caddy enruta a :80 automáticamente.
+    reverse_proxy adguardhome:80 adguardhome:3000 {
+        lb_policy first
+        fail_duration 2s
+    }
+}

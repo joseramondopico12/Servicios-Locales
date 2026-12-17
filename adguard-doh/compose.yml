@@ -1,0 +1,75 @@
+name: adguard-doh
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  adguardhome:
+    image: adguard/adguardhome:v1.0.2
+    container_name: adguardhome
+    ports:
+      - "${HOST_IP:?Define HOST_IP en .env}:53:53/tcp"
+      - "${HOST_IP:?Define HOST_IP en .env}:53:53/udp"
+      - "127.0.0.1:3000:3000/tcp"
+      - "127.0.0.1:9000:80/tcp"
+    environment:
+      TZ: ${TZ:-Europe/Madrid}
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ./work:/opt/adguardhome/work
+      - ./conf:/opt/adguardhome/conf
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z -w1 127.0.0.1 80 || nc -z -w1 127.0.0.1 3000"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+    logging: *default-logging
+    networks:
+      - dns_net
+
+  caddy:
+    image: caddy:2.11-alpine
+    container_name: adguard-caddy
+    depends_on:
+      adguardhome:
+        condition: service_healthy
+    ports:
+      - "80:80/tcp"
+      - "443:443/tcp"
+    environment:
+      HOST_IP: ${HOST_IP:?Define HOST_IP en .env}
+      ADGUARD_DOMAIN: ${ADGUARD_DOMAIN:-adguard.casa}
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy-data:/data
+      - ./caddy-config:/config
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:2019/config/ || exit 1"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    logging: *default-logging
+    networks:
+      - dns_net
+
+networks:
+  dns_net:
+    driver: bridge

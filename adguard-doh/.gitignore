@@ -1,0 +1,9 @@
+.env
+conf/
+work/
+caddy-data/
+caddy-config/
+*.pfx
+*.key
+*.pem
+*.cer
